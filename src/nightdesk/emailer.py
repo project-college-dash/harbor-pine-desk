@@ -17,6 +17,9 @@ import os
 import smtplib
 from email.message import EmailMessage
 
+import socket
+import ssl
+
 EMAIL_LIMIT = int(os.getenv("NIGHTDESK_EMAIL_LIMIT", "10"))
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 BANNED = ("todo", "tbd", "lorem", "placeholder", "name_mismatch", "as an ai")
@@ -201,6 +204,20 @@ def _safe_error(exc: Exception) -> str:
     return " ".join(text.split())[:180]
 
 
+class _IPv4SMTP(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):
+        address = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        return socket.create_connection(address, timeout)
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host, port, timeout):
+        address = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        raw = socket.create_connection(address, timeout)
+        context = self.context or ssl.create_default_context()
+        return context.wrap_socket(raw, server_hostname=host)
+
+
 def _smtp_send(to_email: str, subject: str, body: str) -> str:
     sender = _from_address()
     password = _password()
@@ -214,16 +231,20 @@ def _smtp_send(to_email: str, subject: str, body: str) -> str:
     message["Subject"] = subject
     message.set_content(body)
     last_error = "no response"
-    for port, use_ssl in ((587, False), (465, True)):
+    attempts = (
+        (_IPv4SMTP, 587, False),
+        (_IPv4SMTP_SSL, 465, True),
+    )
+    for client, port, use_ssl in attempts:
         try:
             if use_ssl:
-                smtp = smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=20)
+                smtp = client("smtp.gmail.com", port, timeout=20, context=ssl.create_default_context())
             else:
-                smtp = smtplib.SMTP("smtp.gmail.com", port, timeout=20)
+                smtp = client("smtp.gmail.com", port, timeout=20)
             with smtp:
+                smtp.ehlo()
                 if not use_ssl:
-                    smtp.ehlo()
-                    smtp.starttls()
+                    smtp.starttls(context=ssl.create_default_context())
                     smtp.ehlo()
                 smtp.login(sender, password)
                 smtp.send_message(message, from_addr=sender, to_addrs=[to_email])
