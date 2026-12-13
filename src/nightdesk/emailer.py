@@ -13,6 +13,11 @@ from datetime import datetime, timezone
 from nightdesk.db import connect, init_db, insert_tenant
 from nightdesk.tickets import create_ticket, ensure_guest_owner
 
+import os
+import smtplib
+from email.message import EmailMessage
+
+EMAIL_LIMIT = int(os.getenv("NIGHTDESK_EMAIL_LIMIT", "10"))
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 BANNED = ("todo", "tbd", "lorem", "placeholder", "name_mismatch", "as an ai")
 
@@ -143,6 +148,95 @@ def reset(apartment: str) -> int:
             conn.execute("DELETE FROM tickets WHERE tenant_id = ?", (tenant_id,))
             conn.execute("DELETE FROM tenants WHERE id = ?", (tenant_id,))
     return insert_tenant("Eval Email", apartment, "(425) 555-0102", "eval.email@example.com")
+
+def _from_address() -> str:
+    return (os.getenv("GMAIL_ADDRESS") or "").strip()
+
+
+def _manager_address() -> str:
+    return (os.getenv("PROPERTY_MANAGER_EMAIL") or "").strip()
+
+
+def _password() -> str:
+    return (os.getenv("GMAIL_APP_PASSWORD") or "").replace(" ", "")
+
+
+def _send_allowed() -> bool:
+    ensure_outbox()
+    today = datetime.now(timezone.utc).date().isoformat()
+    with connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS email_usage (
+              day TEXT PRIMARY KEY,
+              sends INTEGER NOT NULL
+            )
+            """
+        )
+        row = conn.execute("SELECT sends FROM email_usage WHERE day = ?", (today,)).fetchone()
+    return True if row is None else int(row["sends"]) < EMAIL_LIMIT
+
+
+def _mark_send() -> None:
+    today = datetime.now(timezone.utc).date().isoformat()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO email_usage (day, sends) VALUES (?, 1)
+            ON CONFLICT(day) DO UPDATE SET sends = sends + 1
+            """,
+            (today,),
+        )
+
+
+def _smtp_send(to_email: str, subject: str, body: str) -> str:
+    sender = _from_address()
+    password = _password()
+    if not sender or not password:
+        return "Mail is not configured. Nothing was sent."
+    if not _send_allowed():
+        return "The daily email limit has been reached. Nothing was sent."
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = to_email
+    message["Subject"] = subject
+    message.set_content(body)
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as smtp:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+            smtp.login(sender, password)
+            smtp.send_message(message)
+    except Exception:
+        return "The mail server refused the message. Nothing was sent."
+    _mark_send()
+    return f"Sent to {to_email}."
+
+
+def send_saved(outbox_id: int) -> str:
+    ensure_outbox()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT to_email, subject, body FROM outbox WHERE id = ?",
+            (outbox_id,),
+        ).fetchone()
+    if row is None:
+        return "That staged email is missing. Nothing was sent."
+    return _smtp_send(row["to_email"], row["subject"], row["body"])
+
+
+def send_manager(subject: str, body: str) -> str:
+    target = _manager_address()
+    if not target:
+        return "The property manager address is not configured. Nothing was sent."
+    return _smtp_send(target, subject, body)
+
+
+def visible_email(to_email: str, subject: str, body: str) -> str:
+    visible = body.split("\n\nChat snapshot:\n", 1)[0].strip()
+    sender = _from_address() or "Harbor and Pine leasing office"
+    return f"From: {sender}\nTo: {to_email}\nSubject: {subject}\n\n{visible}"
 
 
 def main() -> None:
