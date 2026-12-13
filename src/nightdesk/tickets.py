@@ -6,13 +6,21 @@ From the project root:
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import httpx
+from dotenv import load_dotenv
 
 from nightdesk.db import connect, find_tenant, init_db
 from nightdesk.live_tools import everett_temperature
 from nightdesk.pdf_reader import lookup_vendor
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 KINDS = ("water", "electrical", "lockout", "parking")
@@ -60,6 +68,34 @@ def recent_count(tenant_id: int, kind: str, *, now: datetime | None = None) -> i
         ).fetchone()
     return int(row["n"])
 
+def notify_new_ticket(tenant_id: int, ticket_id: int, kind: str, summary: str) -> None:
+    user = (os.getenv("PUSHOVER_USER") or "").strip()
+    token = (os.getenv("PUSHOVER_TOKEN") or "").strip()
+    if not user or not token:
+        print("pushover -> not configured")
+        return
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT full_name, apartment FROM tenants WHERE id = ?",
+            (tenant_id,),
+        ).fetchone()
+    name = row["full_name"] if row else "Unknown resident"
+    apartment = row["apartment"] if row else "unknown"
+    message = (
+        f"Ticket {ticket_id}: {kind} for {name}, apartment {apartment}. "
+        f"{summary.strip()}"
+    )[:1024]
+    try:
+        response = httpx.post(
+            PUSHOVER_URL,
+            data={"user": user, "token": token, "title": f"Harbor and Pine ticket {ticket_id}", "message": message},
+            timeout=10.0,
+        )
+    except httpx.HTTPError:
+        print("pushover -> not sent")
+        return
+    print("pushover -> sent" if response.status_code == 200 else "pushover -> not sent")
+
 
 def create_ticket(
     tenant_id: int,
@@ -89,6 +125,7 @@ def create_ticket(
             (tenant_id, canonical, 1 if emergency else 0, summary.strip(), moment),
         )
         ticket_id = int(cursor.lastrowid)
+    notify_new_ticket(tenant_id, ticket_id, canonical, summary)
     return Decision(True, True, ticket_id, f"Opened {canonical} ticket {ticket_id}.")
 
 
