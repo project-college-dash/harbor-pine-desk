@@ -1,4 +1,4 @@
-"""Stage a short ticket email. Never send it.
+"""Stage a short ticket email, then send it.
 
 From the project root:
     uv run python run.py emailer
@@ -6,23 +6,28 @@ From the project root:
 
 from __future__ import annotations
 
+import os
 import re
+import smtplib
+import socket
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.message import EmailMessage
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
 
 from nightdesk.db import connect, init_db, insert_tenant
 from nightdesk.tickets import create_ticket, ensure_guest_owner
 
-import os
-import smtplib
-from email.message import EmailMessage
-
-import socket
-import ssl
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 EMAIL_LIMIT = int(os.getenv("NIGHTDESK_EMAIL_LIMIT", "10"))
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 BANNED = ("todo", "tbd", "lorem", "placeholder", "name_mismatch", "as an ai")
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
 
 
 @dataclass
@@ -152,6 +157,7 @@ def reset(apartment: str) -> int:
             conn.execute("DELETE FROM tenants WHERE id = ?", (tenant_id,))
     return insert_tenant("Eval Email", apartment, "(425) 555-0102", "eval.email@example.com")
 
+
 def _from_address() -> str:
     return (os.getenv("GMAIL_ADDRESS") or "").strip()
 
@@ -162,6 +168,10 @@ def _manager_address() -> str:
 
 def _password() -> str:
     return (os.getenv("GMAIL_APP_PASSWORD") or "").replace(" ", "")
+
+
+def _brevo_key() -> str:
+    return (os.getenv("BREVO_API_KEY") or "").strip()
 
 
 def _send_allowed() -> bool:
@@ -198,7 +208,7 @@ def _safe_error(exc: Exception) -> str:
         text = raw.decode("utf-8", "replace")
     else:
         text = str(raw)
-    for secret in (_password(), _from_address(), _manager_address()):
+    for secret in (_password(), _from_address(), _manager_address(), _brevo_key()):
         if secret:
             text = text.replace(secret, "the mailbox")
     return " ".join(text.split())[:180]
@@ -218,7 +228,37 @@ class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
         return context.wrap_socket(raw, server_hostname=host)
 
 
-def _smtp_send(to_email: str, subject: str, body: str) -> str:
+def _brevo_send(to_email: str, subject: str, body: str) -> str:
+    key = _brevo_key()
+    sender = _from_address()
+    if not key or not sender:
+        return "Mail is not configured. Nothing was sent."
+    if not _send_allowed():
+        return "The daily email limit has been reached. Nothing was sent."
+    try:
+        response = httpx.post(
+            BREVO_URL,
+            headers={"api-key": key, "accept": "application/json"},
+            json={
+                "sender": {"name": "Harbor and Pine", "email": sender},
+                "to": [{"email": to_email}],
+                "subject": subject,
+                "textContent": body,
+            },
+            timeout=20.0,
+        )
+    except httpx.HTTPError as exc:
+        return f"The mail service could not be reached. {_safe_error(exc)} Nothing was sent."
+    if response.status_code in (200, 201):
+        _mark_send()
+        return f"Sent to {to_email}."
+    detail = " ".join(response.text.split())[:180]
+    for secret in (key, sender):
+        detail = detail.replace(secret, "the mailbox")
+    return f"The mail service refused the message. {detail} Nothing was sent."
+
+
+def _gmail_smtp_send(to_email: str, subject: str, body: str) -> str:
     sender = _from_address()
     password = _password()
     if not sender or not password:
@@ -238,9 +278,9 @@ def _smtp_send(to_email: str, subject: str, body: str) -> str:
     for client, port, use_ssl in attempts:
         try:
             if use_ssl:
-                smtp = client("smtp.gmail.com", port, timeout=20, context=ssl.create_default_context())
+                smtp = client("smtp.gmail.com", port, timeout=12, context=ssl.create_default_context())
             else:
-                smtp = client("smtp.gmail.com", port, timeout=20)
+                smtp = client("smtp.gmail.com", port, timeout=12)
             with smtp:
                 smtp.ehlo()
                 if not use_ssl:
@@ -253,6 +293,12 @@ def _smtp_send(to_email: str, subject: str, body: str) -> str:
         except Exception as exc:
             last_error = _safe_error(exc)
     return f"The mail server refused the message. {last_error} Nothing was sent."
+
+
+def _smtp_send(to_email: str, subject: str, body: str) -> str:
+    if _brevo_key():
+        return _brevo_send(to_email, subject, body)
+    return _gmail_smtp_send(to_email, subject, body)
 
 
 def send_saved(outbox_id: int) -> str:
