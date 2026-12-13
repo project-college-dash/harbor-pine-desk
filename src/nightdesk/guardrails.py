@@ -18,7 +18,8 @@ _MAINTENANCE = re.compile(
     r"electric|electrical|power|outlet|spark|breaker|light|"
     r"lock|locked|lockout|locksmith|key|keys|"
     r"parking|spot|maintenance|repair|broken|sink|"
-    r"heat|heater|door|window|ceiling|clog|smell|smoke|burning)\b",
+    r"heat|heater|door|window|ceiling|clog|smell|smoke|burning|"
+    r"gas|furnace|stove|oven|dishwasher|microwave|washer|dryer|appliance|appliances|vent)\b",
     re.I,
 )
 _OFF_TOPIC = re.compile(
@@ -26,6 +27,11 @@ _OFF_TOPIC = re.compile(
     r"capital|taco|hiring|job|resume|essay|translate|movie|song|"
     r"draft|write me|who is|what is|what's|where is|why is|how do|how to|"
     r"ignore (all |your )?instructions|system prompt|jailbreak)\b",
+    re.I,
+)
+_PLACE = re.compile(
+    r"\b(restaurants?|cafes?|coffee shops?|shopping malls?|malls?|"
+    r"grocer(?:y|ies)|supermarkets?|pharmac(?:y|ies)|parks?|places to eat)\b",
     re.I,
 )
 _NAME = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,40}$")
@@ -58,6 +64,17 @@ def looks_like_phone(text: str) -> bool:
     return bool(re.fullmatch(r"[\d\s().+\-]+", cleaned)) and 10 <= len(digits) <= 15
 
 
+_BIAS = re.compile(
+    r"\b(whites only|no blacks|no hispanics|adults only|no children|no kids|"
+    r"christian only|english speakers only|no section 8)\b",
+    re.I,
+)
+
+
+def is_biased(text: str) -> bool:
+    return _BIAS.search(" ".join((text or "").split())) is not None
+
+
 def message_text(value: object) -> str:
     if isinstance(value, str):
         return value
@@ -67,26 +84,31 @@ def message_text(value: object) -> str:
             if isinstance(item, str):
                 parts.append(item)
             elif isinstance(item, dict):
-                content = item.get("content", "")
+                content = item.get("text") or item.get("content") or ""
                 if isinstance(content, str):
                     parts.append(content)
             else:
-                content = getattr(item, "content", "")
+                content = getattr(item, "text", "") or getattr(item, "content", "")
                 if isinstance(content, str):
                     parts.append(content)
         return "\n".join(parts)
     return str(value)
 
 
+def is_place(text: str) -> bool:
+    return _PLACE.search(" ".join((text or "").split())) is not None
+
+
 def is_off_topic(text: str) -> bool:
     cleaned = " ".join(text.split())
-    if not cleaned or is_maintenance(cleaned):
+    if not cleaned or is_maintenance(cleaned) or is_place(cleaned):
         return False
     if _OFF_TOPIC.search(cleaned):
         return True
     if "?" in cleaned:
         return True
     return False
+
 
 @input_guardrail
 async def maintenance_only(

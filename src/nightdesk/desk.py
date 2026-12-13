@@ -1,5 +1,8 @@
 """Harbor and Pine manager. Specialists are tools.
 
+The chat desk does not call this manager. It would open a second ticket.
+The chat calls build_clerk only, and only to shorten one problem sentence.
+
 From the project root:
     uv run python src/nightdesk/desk.py
 """
@@ -22,7 +25,6 @@ ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
 
 MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4-nano")
-MODEL_SETTINGS = {"reasoning": {"effort": "none"}, "verbosity": "low"}
 DAILY_LIMIT = int(os.getenv("NIGHTDESK_DAILY_LIMIT", "40"))
 
 
@@ -92,9 +94,22 @@ def lockout_brief() -> str:
     )
 
 
+def build_clerk() -> Agent:
+    return Agent(
+        name="Harbor and Pine clerk",
+        model=MODEL,
+        instructions=(
+            "Rewrite the resident's note as one plain sentence about an apartment problem. "
+            "Do not invent a vendor, a price, a phone number, or a ticket number. "
+            "Do not ask a question."
+        ),
+    )
+
+
 def build_manager() -> Agent:
     water = Agent(
         name="Water specialist",
+        model=MODEL,
         instructions=(
             "Call water_vendor. Repeat the vendor name and phone exactly. "
             "Tell the manager to file a water ticket. Do not invent a number."
@@ -103,6 +118,7 @@ def build_manager() -> Agent:
     )
     electrical = Agent(
         name="Electrical specialist",
+        model=MODEL,
         instructions=(
             "Call electrical_vendor. Repeat the vendor name and phone exactly. "
             "Tell the manager to file an electrical ticket. Do not invent a number."
@@ -111,6 +127,7 @@ def build_manager() -> Agent:
     )
     lockout = Agent(
         name="Lockout specialist",
+        model=MODEL,
         instructions=(
             "Call lockout_brief and repeat it. Do not invent a locksmith. "
             "Tell the manager to call file_maintenance with kind lockout."
@@ -119,6 +136,7 @@ def build_manager() -> Agent:
     )
     parking = Agent(
         name="Parking specialist",
+        model=MODEL,
         instructions=(
             "Tell the manager to call resolve_parking with the verified name and apartment. "
             "Do not invent a spot number."
@@ -126,8 +144,9 @@ def build_manager() -> Agent:
     )
     return Agent(
         name="Harbor and Pine manager",
+        model=MODEL,
         instructions=(
-	    "The resident is already verified. Do not ask for a name, apartment, phone, or email."
+            "The resident is already verified. Do not ask for a name, apartment, phone, or email. "
             "You are the Harbor and Pine desk in Everett. "
             "You only handle water, electrical, lockout, and parking. "
             "If the message has a name, apartment, and a problem, call identify_tenant "

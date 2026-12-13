@@ -1,514 +1,462 @@
-"""Local Harbor and Pine chat.
+"""One chat window.
 
-    uv run python run.py chat
+Start Over clears this session. Enter sends the box.
+Back 2-Step asks the desk to repeat the prompt from two steps ago.
 """
 
 from __future__ import annotations
 
 import os
-import re
-from datetime import datetime
+import sqlite3
+import uuid
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 
 import gradio as gr
-from dotenv import load_dotenv
 
-from nightdesk.db import connect, insert_tenant, lookup_identity, tenant_profile, update_contact
-from nightdesk.desk import ask, build_manager
-from nightdesk.emailer import send_manager, send_saved, stage_email, visible_email
-from nightdesk.guardrails import (
-    REFUSAL,
-    is_maintenance,
-    is_off_topic,
-    looks_like_apartment,
-    looks_like_name,
-    looks_like_phone,
-)
-from nightdesk.pdf_reader import lookup_vendor
+from nightdesk.flow import GREETING, fresh_state, turn
+from nightdesk.trace import install_step_route
 
-load_dotenv()
+install_step_route()
 
-GREETING = (
-    "Harbor and Pine desk. I can only help with apartment maintenance. "
-    "Please first verify by providing first name, last name and apartment number below "
-    "to send your maintenance request. If you are first time user then provide first name, "
-    "last name, apartment number, phone number and email to save a new tenant"
-)
-MANAGER_THANKS = (
-    "Thank you for contacting Harbor and Pine. We will reach out in 24hr but for emergency "
-    "please contact 911 or Harbor and Pine service support at 1-800-900-1000"
-)
-TICKET_RE = re.compile(r"ticket\D{0,12}(\d+)", re.I)
-EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
-PHONE_EDIT = re.compile(r"^phone\s+(.+)$", re.I)
-EMAIL_EDIT = re.compile(r"^email\s+(.+)$", re.I)
-NAME_PART = re.compile(r"^[A-Za-z][A-Za-z'\-]{0,40}$")
 CHAT_CSS = """
+@import url('https://fonts.bunny.net/css?family=nunito-sans:400,600,700');
+html, body {
+  background: #ffffff !important;
+  height: auto !important;
+  min-height: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+.gradio-container, .gradio-container .app, .gradio-container .main, .gradio-container .wrap {
+  background: #ffffff !important;
+  color: #111111 !important;
+  font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
+  height: auto !important;
+  min-height: 100vh !important;
+  overflow: visible !important;
+}
 .gradio-container {
-  background:
-    radial-gradient(900px 220px at 8% -10%, #d7efe4 0%, transparent 55%),
-    radial-gradient(700px 200px at 100% 0%, #d5e8f6 0%, transparent 50%),
-    #f6f3ec !important;
-  max-width: 1280px !important;
-  width: 96% !important;
+  max-width: 980px !important;
+  width: min(980px, 100%) !important;
   margin: 0 auto !important;
-  padding: 8px 12px !important;
+  padding: 150px 14px 190px !important;
 }
 .pine-banner {
-  background: linear-gradient(120deg, #1d3b32 0%, #1f4d45 48%, #1d5c78 100%);
+  position: fixed !important;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(952px, calc(100% - 28px));
+  z-index: 60;
+  background: rgba(31, 77, 69, 0.94) !important;
+  backdrop-filter: blur(8px);
   border-radius: 14px;
-  padding: 8px 16px;
+  padding: 12px 16px;
+  box-sizing: border-box;
 }
-.pine-banner p { margin: 0; color: #d7efe4 !important; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.68rem; }
-.pine-banner h1 { margin: 0; color: #ffffff !important; font-size: 1.2rem; line-height: 1.2; }
-.form, .gap, .row { gap: 6px !important; }
-.block { margin: 0 !important; padding: 2px 4px !important; }
-#resident-line { margin: 2px 0 !important; padding: 0 !important; min-height: 0 !important; }
-#resident-line, #resident-line .prose, #resident-line p {
-  margin: 0 !important; padding: 0 8px !important; min-height: 0 !important;
-  color: #1c1917 !important; background: transparent !important; line-height: 1.3 !important;
+#top-bar {
+  position: fixed !important;
+  top: 86px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(952px, calc(100% - 28px));
+  z-index: 59;
+  background: rgba(255, 255, 255, 0.88) !important;
+  backdrop-filter: blur(8px);
+  align-items: center !important;
+  gap: 12px !important;
+  padding: 8px 4px !important;
+  margin: 0 !important;
+  box-sizing: border-box;
 }
-label { margin-bottom: 0 !important; }
-label span { font-size: 0.72rem !important; }
-input, textarea { min-height: 32px !important; padding: 4px 8px !important; font-size: 0.9rem !important; }
-#start-over { max-width: 128px !important; }
-.pine-btn button, button.pine-btn {
+#dock {
+  position: fixed !important;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(980px, 100%);
+  z-index: 60;
+  background: rgba(255, 255, 255, 0.9) !important;
+  backdrop-filter: blur(10px);
+  padding: 8px 14px 12px !important;
+  box-sizing: border-box;
+}
+.pine-banner h1, .pine-banner p { margin: 0; color: #ffffff !important; }
+.pine-banner h1 { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
+.pine-banner .sub { margin-top: 3px; font-size: 0.95rem; color: #e7f6ef !important; }
+#who-line, #who-line p, #who-line span {
+  margin: 0 !important;
+  color: #111111 !important;
+  font-weight: 600 !important;
+  text-align: right !important;
+  background: transparent !important;
+}
+#harbor-chat, #harbor-chat > div, #harbor-chat .wrap, #harbor-chat .bubble-wrap,
+#harbor-chat .message-wrap, #harbor-chat [data-testid="chatbot"], #harbor-chat [class*="scroll"] {
+  background: transparent !important;
   border: none !important;
-  border-radius: 999px !important;
-  min-height: 32px !important;
-  background: #e4e7e4 !important;
-  color: #7a7a7a !important;
+  box-shadow: none !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: visible !important;
 }
-.pine-btn button:not(:disabled), button.pine-btn:not(:disabled) {
-  background: #1f4d45 !important;
-  color: #ffffff !important;
-}
-.pine-btn button:not(:disabled):hover, button.pine-btn:not(:disabled):hover {
-  background: #17382f !important;
-}
-#harbor-chat, #harbor-chat .wrapper, #harbor-chat .bubble-wrap, #harbor-chat .message-row,
-#harbor-chat .message, #harbor-chat .message-content {
-  background: #ffffff !important; border: none !important; box-shadow: none !important;
-  max-width: 100% !important;
-}
-#harbor-chat {
-  border: 1px solid #e4ece7 !important;
-  border-radius: 14px !important;
-  overflow-x: hidden !important;
-  overflow-y: auto !important;
-}
-#harbor-chat .message-row, #harbor-chat .message { max-width: 100% !important; }
+#harbor-chat .label-wrap, #harbor-chat label { display: none !important; }
 #harbor-chat .prose, #harbor-chat .prose *, #harbor-chat .md, #harbor-chat .md *,
-#harbor-chat .message p, #harbor-chat .message span {
-  color: #1c1917 !important;
-  background: #d9ecff !important;
-  border-radius: 10px !important;
-  padding: 6px 10px !important;
-  display: inline-block !important;
-  width: auto !important;
-  max-width: 100% !important;
-  white-space: normal !important;
+#harbor-chat .message p, #harbor-chat .message span, #harbor-chat .message li {
+  color: #111111 !important;
   overflow-wrap: anywhere !important;
   word-break: break-word !important;
-  box-sizing: border-box !important;
+  font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
+  line-height: 1.45 !important;
+  background: transparent !important;
+}
+#harbor-chat .message {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#composer textarea, #composer input {
+  color: #111111 !important;
+  background: #ffffff !important;
+  border-radius: 12px !important;
+  font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
+}
+button#start-over, button#enter-btn, button#back-btn,
+#start-over button, #enter-btn button, #back-btn button {
+  display: inline-flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  background: #1f4d45 !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 10px !important;
+  font-weight: 700 !important;
+  min-height: 42px !important;
+}
+footer { display: none !important; }
+#session-hold, #session-hold * { display: none !important; }
+#fn-pop {
+  position: fixed;
+  top: 148px;
+  right: max(12px, calc(50% - 476px));
+  z-index: 70;
+  width: 230px;
+  max-height: 180px;
+  overflow: hidden;
+  display: none;
+  background: transparent;
+  color: #111111;
+  border: 1px solid rgba(31, 77, 69, 0.28);
+  border-radius: 12px;
+  box-shadow: none;
+  padding: 8px 10px 10px;
+  font-family: "Nunito Sans", "Segoe UI", sans-serif;
+}
+#fn-pop.on { display: block; }
+#fn-pop .fn-title {
+  margin: 0;
+  color: #1f4d45;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+#fn-pop ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #111111;
+  font-size: 0.82rem;
+  line-height: 1.35;
 }
 """
 
-
-def fresh_gate() -> dict:
-    return {
-        "phase": "identify", "name": "", "first": "", "last": "",
-        "apartment": "", "phone": "", "email": "", "tenant_id": None, "session_id": "",
+PIN_JS = """
+(() => {
+  const pin = () => {
+    const dock = document.querySelector("#dock");
+    const dockH = dock ? dock.getBoundingClientRect().height : 160;
+    const root = document.querySelector("#harbor-chat");
+    const nodes = root ? root.querySelectorAll(".message") : [];
+    const last = nodes.length ? nodes[nodes.length - 1] : root;
+    if (!last) {
+      window.scrollTo(0, document.body.scrollHeight);
+      return;
     }
+    const bottom = last.getBoundingClientRect().bottom + window.scrollY;
+    const top = Math.max(0, bottom - window.innerHeight + dockH + 20);
+    window.scrollTo({ top: top, behavior: "smooth" });
+  };
+  let seen = -1;
+  const follow = () => {
+    const root = document.querySelector("#harbor-chat");
+    const count = root ? root.querySelectorAll(".message").length : 0;
+    if (count === seen) return;
+    seen = count;
+    pin();
+    setTimeout(pin, 60);
+    setTimeout(pin, 240);
+  };
+  const watch = new MutationObserver(follow);
+  const start = () => {
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    follow();
+  };
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start);
+})();
+"""
+
+REPLAY = "please prompt me previous prompt"
+STEP_URL = "/gradio_api/nightdesk/steps/"
 
 
-def ticket_from_text(text: str) -> int | None:
-    found = TICKET_RE.findall(text or "")
-    return int(found[-1]) if found else None
+SSE_JS = """
+(() => {
+  const pop = document.createElement("aside");
+  pop.id = "fn-pop";
+  pop.innerHTML = '<p class="fn-title">Running</p><ol id="fn-log"></ol>';
+  document.body.appendChild(pop);
+  let source = null;
+  let current = "";
+  const list = () => document.querySelector("#fn-log");
+  const connect = (id) => {
+    id = (id || "").trim().toLowerCase();
+    if (!id || id === current) return;
+    current = id;
+    if (source) source.close();
+    const rows = list();
+    if (rows) rows.innerHTML = "";
+    pop.classList.remove("on");
+    source = new EventSource("__STEP_URL__" + id);
+    source.addEventListener("call", (event) => {
+      let data = {};
+      try { data = JSON.parse(event.data); } catch (err) { return; }
+      const rows = list();
+      if (!rows) return;
+      const recent = Array.isArray(data.recent) ? data.recent.slice(-5) : [];
+      rows.innerHTML = "";
+      if (!recent.length) {
+        pop.classList.remove("on");
+        return;
+      }
+      recent.forEach((name) => {
+        const row = document.createElement("li");
+        row.textContent = name;
+        rows.appendChild(row);
+      });
+      pop.classList.add("on");
+    });
+  };
+  const read = () => {
+    const node = document.querySelector("#nd-session");
+    connect(node ? node.textContent : "");
+  };
+  const watch = new MutationObserver(read);
+  const start = () => {
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    read();
+    setInterval(read, 700);
+  };
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start);
+})();
+""".replace("__STEP_URL__", STEP_URL)
 
 
-def good_part(value: str) -> bool:
-    return NAME_PART.fullmatch(value.strip()) is not None and looks_like_name(value.strip())
+def _pretty(value: str) -> str:
+    words = []
+    for word in (value or "").split():
+        pieces = []
+        for piece in word.split("-"):
+            pieces.append(piece[:1].upper() + piece[1:].lower() if piece else "")
+        words.append("-".join(pieces))
+    return " ".join(words)
 
 
-def plain_text(content) -> str:
-    if isinstance(content, str):
-        text = content
-    elif isinstance(content, list):
+def _who(state: dict | None) -> str:
+    state = state or {}
+    bits = []
+    if state.get("first") and state.get("last"):
+        bits.append(_pretty(f"{state['first']} {state['last']}"))
+    if state.get("apartment"):
+        bits.append(f"Apt {state['apartment']}")
+    if state.get("city") and state.get("state"):
+        bits.append(f"{state['city']}, {state['state']}")
+    return " · ".join(bits) if bits else "Type in the box below."
+
+
+def _ensure_session(state: dict | None) -> dict:
+    base = fresh_state()
+    if state:
+        base.update(state)
+    base["shortlist"] = list((state or {}).get("shortlist") or [])
+    if not base.get("session_id"):
+        base["session_id"] = uuid.uuid4().hex
+    return base
+
+
+def _session_html(state: dict | None) -> str:
+    sid = str((state or {}).get("session_id") or "")
+    return f'<span id="nd-session">{sid}</span>'
+
+
+def _snap(history: list, state: dict) -> dict:
+    copied = dict(state)
+    copied["shortlist"] = list(state.get("shortlist") or [])
+    return {"history": [dict(item) for item in history], "state": copied}
+
+
+def _opening() -> list:
+    return [{"role": "assistant", "content": GREETING}]
+
+
+def _text_of(message) -> str:
+    content = message.get("content") if isinstance(message, dict) else ""
+    if isinstance(content, list):
         parts = []
         for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                parts.append(str(item.get("text") or item.get("content") or ""))
+            if isinstance(item, dict):
+                parts.append(str(item.get("text") or ""))
             else:
-                parts.append(str(getattr(item, "text", "") or getattr(item, "content", "")))
-        text = "\n".join(parts)
-    else:
-        text = str(getattr(content, "text", "") or getattr(content, "content", "") or content)
-    return text.replace("**", "").strip()
+                parts.append(str(item))
+        return "\n".join(part for part in parts if part)
+    return str(content or "")
 
 
-def snapshot(history, resident_name: str) -> str:
-    who_user = resident_name.strip() or "Resident"
-    lines = []
-    for item in history or []:
-        if isinstance(item, dict):
-            role = item.get("role")
-            content = item.get("content", "")
-        else:
-            role = getattr(item, "role", None)
-            content = getattr(item, "content", "")
-        text = plain_text(content)
-        if not text or text.startswith("To:"):
-            continue
-        who = who_user if role == "user" else "Agent"
-        lines.append(f"{who}: {text}")
-    return "\n\n".join(lines)
+def _role(message) -> str:
+    return str(message.get("role") or "") if isinstance(message, dict) else ""
 
 
-def profile_view(row: dict | None, note: str = "") -> str:
-    if row is None:
-        return note or "Not verified yet."
-    first = row.get("first_name") or row["full_name"].split()[0]
-    last = row.get("last_name") or " ".join(row["full_name"].split()[1:])
-    body = (
-        f"**Verified:** {first} {last}, apartment {row['apartment']}, "
-        f"phone {row['phone']}, email {row['email']}"
-    )
-    return f"{body} — {note}" if note else body
+def _forget(state: dict | None) -> None:
+    state = state or {}
+    if not (state.get("first") and state.get("last")):
+        return
+    key = f"{state['first'].casefold()}|{state['last'].casefold()}"
+    from nightdesk.db import connect
 
-
-def names_update(first: str, last: str, apartment: str, editable: bool):
-    return (
-        gr.update(value=first, interactive=editable),
-        gr.update(value=last, interactive=editable),
-        gr.update(value=apartment, interactive=editable),
-    )
-
-
-def next_step_for(kind: str, summary: str, emergency: int) -> str | None:
-    if kind == "parking":
-        return summary
-    section = {"water": "water", "electrical": "electrical"}.get(kind)
-    if kind == "lockout":
-        section = "locksmith" if emergency else "office"
-    if section is None:
-        return None
-    hit = lookup_vendor(section)
-    if not hit.found or not hit.name or not hit.phone:
-        return None
-    return f"{hit.name}, {hit.phone}"
-
-
-def load_ticket(ticket_id: int):
-    with connect() as conn:
-        return conn.execute(
-            """
-            SELECT t.kind, t.summary, t.emergency, n.full_name, n.apartment, n.email
-            FROM tickets t JOIN tenants n ON n.id = t.tenant_id
-            WHERE t.id = ?
-            """,
-            (ticket_id,),
-        ).fetchone()
-
-
-def add_turn(history, message, answer):
-    history.append({"role": "user", "content": message})
-    history.append({"role": "assistant", "content": answer})
-    return history
-
-
-def idle_button():
-    return gr.update(value="Stage email, do not send", interactive=False)
-
-
-def stage_button_on():
-    return gr.update(value="Stage email, do not send", interactive=True)
-
-
-def chat_locked():
-    off = gr.update(interactive=False)
-    return (off, off, off, off, off, off, idle_button(), off, off)
-
-
-def chat_ready():
-    on = gr.update(interactive=True)
-    return (on, on, on, on, on, on, idle_button(), on, on)
-
-
-def build_page(agent):
-    def verify(first, last, apartment, gate):
-        gate = dict(gate or fresh_gate())
-        first, last, apartment = (first or "").strip(), (last or "").strip(), (apartment or "").strip()
-        locked_phone = gr.update(value="", interactive=False)
-        if not good_part(first) or not good_part(last) or not looks_like_apartment(apartment):
-            text = "Enter a first name, a last name, and an apartment such as 4B."
-            return (text, gate, *names_update(first, last, apartment, True), locked_phone, locked_phone, gr.update(interactive=False), *chat_locked())
-        hit = lookup_identity(first, last, apartment)
-        if hit.status == "matched" and hit.tenant_id is not None:
-            row = tenant_profile(hit.tenant_id)
-            gate.update(
-                phase="ready", tenant_id=hit.tenant_id, first=row["first_name"], last=row["last_name"],
-                name=row["full_name"], apartment=row["apartment"], phone=row["phone"], email=row["email"],
-                session_id=gate.get("session_id") or "gradio-" + datetime.now().strftime("%Y%m%d-%H%M%S"),
-            )
-            return (
-                profile_view(row), gate,
-                *names_update(row["first_name"], row["last_name"], row["apartment"], False),
-                gr.update(value=row["phone"], interactive=False),
-                gr.update(value=row["email"], interactive=False),
-                gr.update(interactive=False),
-                *chat_ready(),
-            )
-        if hit.status == "other_apartment":
-            text = f"{hit.full_name} is already registered in apartment {hit.other_apartment}. A second apartment was not created."
-            return (text, gate, *names_update(first, last, apartment, True), locked_phone, locked_phone, gr.update(interactive=False), *chat_locked())
-        if hit.status == "apartment_taken":
-            text = f"Apartment {apartment} belongs to {hit.full_name}. Enter your own apartment."
-            return (text, gate, *names_update(first, last, apartment, True), locked_phone, locked_phone, gr.update(interactive=False), *chat_locked())
-        gate.update(phase="register", first=first, last=last, apartment="".join(apartment.split()).upper())
-        text = "No matching resident. Enter a phone number and email, then save the new tenant."
-        on = gr.update(value="", interactive=True)
-        return (text, gate, *names_update(first, last, gate["apartment"], True), on, on, gr.update(interactive=True), *chat_locked())
-
-    def register(phone, email, gate):
-        gate = dict(gate or fresh_gate())
-        unchanged = (gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
-        if gate.get("phase") != "register":
-            return (profile_view(None, "Verify your name and apartment first."), gate, *unchanged, *chat_locked())
-        phone, email = (phone or "").strip(), (email or "").strip()
-        if not looks_like_phone(phone) or EMAIL_RE.fullmatch(email) is None:
-            return (profile_view(None, "Enter a real phone number and email before saving."), gate, *unchanged, *chat_locked())
-        try:
-            tenant_id = insert_tenant(f"{gate['first']} {gate['last']}", gate["apartment"], phone, email)
-        except ValueError as exc:
-            return (str(exc), gate, *unchanged, *chat_locked())
-        row = tenant_profile(tenant_id)
-        gate.update(
-            phase="ready", tenant_id=tenant_id, name=row["full_name"], first=row["first_name"],
-            last=row["last_name"], apartment=row["apartment"], phone=row["phone"], email=row["email"],
-            session_id=gate.get("session_id") or "gradio-" + datetime.now().strftime("%Y%m%d-%H%M%S"),
-        )
-        return (
-            profile_view(row, "The new tenant is saved."), gate,
-            *names_update(row["first_name"], row["last_name"], row["apartment"], False),
-            gr.update(value=row["phone"], interactive=False),
-            gr.update(value=row["email"], interactive=False),
-            gr.update(interactive=False),
-            *chat_ready(),
-        )
-
-    def reply(message, history, gate, ticket_text, email_text):
-        message = (message or "").strip()
-        history = list(history or [])
-        gate = dict(gate or fresh_gate())
-        row = tenant_profile(int(gate["tenant_id"])) if gate.get("tenant_id") else None
-        shown = profile_view(row)
-        if gate.get("phase") != "ready":
-            return history, gate, ticket_text, email_text, message, gr.update(), shown
-        if not message:
-            return history, gate, ticket_text, email_text, "", gr.update(), shown
-        phone_edit = PHONE_EDIT.fullmatch(message)
-        email_edit = EMAIL_EDIT.fullmatch(message)
-        if phone_edit or email_edit:
-            if phone_edit:
-                row = update_contact(int(gate["tenant_id"]), phone=phone_edit.group(1))
-            else:
-                typed = email_edit.group(1).strip()
-                if EMAIL_RE.fullmatch(typed) is None:
-                    add_turn(history, message, "That is not an email address. Nothing was changed.")
-                    return history, gate, ticket_text, email_text, "", gr.update(), shown
-                row = update_contact(int(gate["tenant_id"]), email=typed)
-            gate["phone"] = row["phone"]
-            gate["email"] = row["email"]
-            add_turn(history, message, "Saved.")
-            return history, gate, ticket_text, row["email"], "", gr.update(), profile_view(row, "Contact updated.")
-        if is_off_topic(message) or not is_maintenance(message):
-            add_turn(history, message, REFUSAL)
-            return history, gate, ticket_text, email_text, "", gr.update(), shown
-        answer = ask(
-            agent, gate["session_id"],
-            f"Verified resident {gate['name']}, apartment {gate['apartment']}. {message}",
-        )
-        add_turn(history, message, answer)
-        found = ticket_from_text(answer)
-        if found is None:
-            return history, gate, ticket_text, email_text, "", gr.update(), shown
-        ticket = load_ticket(found)
-        if ticket is None:
-            return history, gate, str(found), email_text, "", gr.update(), shown
-        on_file = ticket["email"] or gate.get("email") or ""
-        history.append({"role": "assistant", "content": f"Ticket {found} is ready. You can email this maintenance request."})
-        return history, gate, str(found), on_file, "", stage_button_on(), shown
-
-    def use_ticket(history, ticket_text, email_text, gate):
-        history = list(history or [])
-        if (gate or {}).get("phase") != "ready":
-            history.append({"role": "assistant", "content": "Verify the resident before looking up a ticket."})
-            return history, ticket_text, email_text, idle_button()
-        ticket_id = ticket_from_text(f"ticket {ticket_text}") if (ticket_text or "").strip() else None
-        if ticket_id is None:
-            history.append({"role": "assistant", "content": "Enter a ticket number first."})
-            return history, ticket_text, email_text, idle_button()
-        row = load_ticket(ticket_id)
-        if row is None:
-            history.append({"role": "assistant", "content": f"Ticket {ticket_id} is not in the database."})
-            return history, ticket_text, email_text, idle_button()
-        history.append({"role": "assistant", "content": f"Ticket {ticket_id} belongs to {row['full_name']} in {row['apartment']}."})
-        return history, str(ticket_id), row["email"] or "", stage_button_on()
-
-    def on_mail(history, ticket_text, typed_email, outbox_id, mode, gate):
-        history = list(history or [])
-        if (gate or {}).get("phase") != "ready":
-            history.append({"role": "assistant", "content": "Verify the resident before emailing a maintenance request."})
-            return history, ticket_text or "", None, "stage", idle_button()
-        if mode == "send" and outbox_id:
-            history.append({"role": "assistant", "content": send_saved(int(outbox_id))})
-            return history, str(ticket_text or ""), outbox_id, "send", gr.update(value="Send email", interactive=False)
-        ticket_id = ticket_from_text(f"ticket {ticket_text}") if (ticket_text or "").strip() else None
-        if ticket_id is None:
-            blob = "\n".join(str(item.get("content", "")) for item in history if isinstance(item, dict))
-            ticket_id = ticket_from_text(blob)
-        if ticket_id is None:
-            history.append({"role": "assistant", "content": "No ticket yet. Nothing was staged."})
-            return history, ticket_text or "", None, "stage", idle_button()
-        row = load_ticket(ticket_id)
-        if row is None:
-            history.append({"role": "assistant", "content": f"Ticket {ticket_id} is not in the database."})
-            return history, str(ticket_id), None, "stage", idle_button()
-        step = next_step_for(row["kind"], row["summary"], int(row["emergency"]))
-        if not step:
-            history.append({"role": "assistant", "content": "No next step in the packet. Nothing was staged."})
-            return history, str(ticket_id), None, "stage", stage_button_on()
-        staged = stage_email(
-            row["full_name"], row["apartment"], ticket_id, row["email"], typed_email,
-            row["summary"], step, snapshot(history, row["full_name"]), "",
-        )
-        if not staged.ok or staged.outbox_id is None:
-            history.append({"role": "assistant", "content": staged.message})
-            return history, str(ticket_id), None, "stage", stage_button_on()
+    try:
         with connect() as conn:
-            saved = conn.execute(
-                "SELECT to_email, subject, body FROM outbox WHERE id = ?",
-                (staged.outbox_id,),
-            ).fetchone()
-        history.append({"role": "assistant", "content": visible_email(saved["to_email"], saved["subject"], saved["body"])})
-        return history, str(ticket_id), int(staged.outbox_id), "send", gr.update(value="Send email", interactive=True)
+            conn.execute("DELETE FROM chat_turns WHERE person_key = ?", (key,))
+            conn.execute("DELETE FROM chat_summaries WHERE person_key = ?", (key,))
+    except sqlite3.OperationalError:
+        return
 
-    def tell_manager(text, gate, ticket_text):
-        text = (text or "").strip()
-        if not text or is_off_topic(text) or not is_maintenance(text):
-            raise gr.Error(
-                "Only a maintenance request can be sent to the property manager. Rewrite the request and try again."
-            )
-        gate = gate or {}
-        if gate.get("phase") != "ready":
-            raise gr.Error("Verify your first name, last name, and apartment first.")
-        ticket_id = ticket_from_text(f"ticket {ticket_text}") if (ticket_text or "").strip() else None
-        ticket_line = f"Ticket: {ticket_id}\n" if ticket_id else ""
-        body = (
-            f"Maintenance request from {gate.get('name')}, apartment {gate.get('apartment')}.\n"
-            f"Phone: {gate.get('phone')}\nResident email: {gate.get('email')}\n{ticket_line}\n{text}"
-        )
-        send_manager("Harbor and Pine maintenance request", body)
-        return MANAGER_THANKS
 
-    def reset_chat():
-        blank = gr.update(value="", interactive=True)
-        off = gr.update(value="", interactive=False)
-        return (
-            [{"role": "assistant", "content": GREETING}],
-            fresh_gate(),
-            profile_view(None),
-            blank, blank, blank,
-            off, off, gr.update(interactive=False),
-            *chat_locked(),
-            "",
-            None,
-            "stage",
-        )
+def build_page(agent=None):
+    del agent
 
+    def respond(message, history, state, trail):
+        message = " ".join((message or "").split())
+        history = list(history or [])
+        state = _ensure_session(state)
+        trail = list(trail or [])
+        if message.lower() in {"start over", "startover", "reset"}:
+            _forget(state)
+            blank = _ensure_session(fresh_state())
+            opened = _opening()
+            return opened, blank, _who(blank), "", [_snap(opened, blank)], _session_html(blank)
+        if not message:
+            return history, state, _who(state), "", trail, _session_html(state)
+        history.append({"role": "user", "content": message})
+        answer, state, _steps = turn(message, state, history)
+        history.append({"role": "assistant", "content": answer})
+        if state.pop("trim_chat", None):
+            history = [{"role": "assistant", "content": answer}]
+            trail = []
+        trail.append(_snap(history, state))
+        return history, state, _who(state), "", trail, _session_html(state)
+
+    def reset(state):
+        _forget(state)
+        blank = _ensure_session(fresh_state())
+        opened = _opening()
+        return opened, blank, _who(blank), "", [_snap(opened, blank)], _session_html(blank)
+
+    def boot(state):
+        state = _ensure_session(state)
+        return state, _session_html(state)
+
+    def back_two(history, state, trail):
+        history = list(history or [])
+        state = dict(state or fresh_state())
+        trail = list(trail or [])
+        prompts = [_text_of(item) for item in history if _role(item) == "assistant" and _text_of(item)]
+        history.append({"role": "user", "content": REPLAY})
+        if len(prompts) < 3 or len(trail) < 3:
+            history.append({"role": "assistant", "content": "There are not two earlier prompts yet."})
+            trail.append(_snap(history, state))
+            return history, state, _who(state), trail
+        saved = dict(trail[-3]["state"])
+        saved["shortlist"] = list(saved.get("shortlist") or [])
+        history.append({"role": "assistant", "content": prompts[-3]})
+        trail.append(_snap(history, saved))
+        return history, saved, _who(saved), trail
+
+    opened = _opening()
     with gr.Blocks(title="Harbor and Pine") as page:
         gr.HTML(
             """
             <div class="pine-banner">
-              <p>Everett, Washington</p>
-              <h1>Harbor and Pine, Everett. Maintenance requests only</h1>
+              <h1>Harbor and Pine</h1>
+              <p class="sub">Apartment/Rental Search and Maintenance Support Agent</p>
             </div>
             """
         )
-        start_over = gr.Button("Start over", elem_id="start-over", elem_classes=["pine-btn"], scale=0)
-        chatbot = gr.Chatbot(value=[{"role": "assistant", "content": GREETING}], height=480, elem_id="harbor-chat")
-        profile = gr.Markdown("Not verified yet.", elem_id="resident-line")
-        with gr.Row():
-            first_box = gr.Textbox(label="First name", lines=1, scale=2)
-            last_box = gr.Textbox(label="Last name", lines=1, scale=2)
-            apt_box = gr.Textbox(label="Apartment", lines=1, scale=1)
-            verify_btn = gr.Button("Verify", elem_classes=["pine-btn"], scale=1)
-        with gr.Row():
-            phone_box = gr.Textbox(label="Phone for a new tenant", lines=1, interactive=False, scale=2)
-            reg_email = gr.Textbox(label="Email for a new tenant", lines=1, interactive=False, scale=2)
-            register_btn = gr.Button("Save new tenant", elem_classes=["pine-btn"], interactive=False, scale=1)
-        with gr.Row():
-            message = gr.Textbox(label="Message", placeholder="Please enter your request here", lines=1, interactive=False, scale=6)
-            send = gr.Button("Enter", elem_classes=["pine-btn"], interactive=False, scale=1)
-        with gr.Row():
-            ticket_box = gr.Textbox(label="Ticket number", lines=1, interactive=False, scale=2)
-            ticket_enter = gr.Button("Enter", elem_classes=["pine-btn"], interactive=False, scale=1)
-            email = gr.Textbox(label="Email me the maintenance request", lines=1, interactive=False, scale=3)
-            email_enter = gr.Button("Enter", elem_classes=["pine-btn"], interactive=False, scale=1)
-            mail_button = gr.Button("Stage email, do not send", elem_classes=["pine-btn"], interactive=False, scale=2)
-        with gr.Row():
-            manager_box = gr.Textbox(
-                label="Send email to property manager",
-                placeholder="Please enter your request here",
-                lines=1,
-                interactive=False,
-                scale=6,
-            )
-            manager_enter = gr.Button("Enter", elem_classes=["pine-btn"], interactive=False, scale=1)
-        manager_status = gr.Markdown("")
-        gate = gr.State(None)
-        outbox_id = gr.State(None)
-        mail_mode = gr.State("stage")
-        identity_outputs = [
-            profile, gate, first_box, last_box, apt_box, phone_box, reg_email, register_btn,
-            message, send, ticket_box, ticket_enter, email, email_enter, mail_button, manager_box, manager_enter,
-        ]
-        verify_btn.click(verify, [first_box, last_box, apt_box, gate], identity_outputs)
-        register_btn.click(register, [phone_box, reg_email, gate], identity_outputs)
-        reply_outputs = [chatbot, gate, ticket_box, email, message, mail_button, profile]
-        send.click(reply, [message, chatbot, gate, ticket_box, email], reply_outputs)
-        message.submit(reply, [message, chatbot, gate, ticket_box, email], reply_outputs)
-        ticket_enter.click(use_ticket, [chatbot, ticket_box, email, gate], [chatbot, ticket_box, email, mail_button])
-        ticket_box.submit(use_ticket, [chatbot, ticket_box, email, gate], [chatbot, ticket_box, email, mail_button])
-        mail_inputs = [chatbot, ticket_box, email, outbox_id, mail_mode, gate]
-        mail_outputs = [chatbot, ticket_box, outbox_id, mail_mode, mail_button]
-        email_enter.click(on_mail, mail_inputs, mail_outputs)
-        email.submit(on_mail, mail_inputs, mail_outputs)
-        mail_button.click(on_mail, mail_inputs, mail_outputs)
-        manager_enter.click(tell_manager, [manager_box, gate, ticket_box], [manager_status])
-        manager_box.submit(tell_manager, [manager_box, gate, ticket_box], [manager_status])
-        start_over.click(
-            reset_chat,
-            None,
-            [
-                chatbot, gate, profile, first_box, last_box, apt_box,
-                phone_box, reg_email, register_btn,
-                message, send, ticket_box, ticket_enter, email, email_enter, mail_button, manager_box, manager_enter,
-                manager_status, outbox_id, mail_mode,
-            ],
+        with gr.Row(elem_id="top-bar"):
+            start_over = gr.Button("Start Over", elem_id="start-over", scale=0, min_width=160)
+            who = gr.Markdown("Type in the box below.", elem_id="who-line")
+        chatbot = gr.Chatbot(
+            value=opened,
+            height=None,
+            show_label=False,
+            container=False,
+            elem_id="harbor-chat",
+            buttons=[],
+            feedback_options=[],
+            group_consecutive_messages=False,
+            sanitize_html=True,
+            layout="bubble",
         )
+        with gr.Column(elem_id="dock"):
+            message = gr.Textbox(
+                show_label=False,
+                placeholder="Write a message",
+                lines=1,
+                max_lines=4,
+                elem_id="composer",
+                autofocus=True,
+                submit_btn=False,
+                stop_btn=False,
+            )
+            with gr.Row():
+                enter = gr.Button("Enter", elem_id="enter-btn", scale=1)
+                back = gr.Button("Back 2-Step", elem_id="back-btn", scale=1)
+        gate = gr.State(fresh_state())
+        trail = gr.State([_snap(opened, fresh_state())])
+        session_hold = gr.HTML("", elem_id="session-hold")
+        outputs = [chatbot, gate, who, message, trail, session_hold]
+        message.submit(respond, [message, chatbot, gate, trail], outputs)
+        enter.click(respond, [message, chatbot, gate, trail], outputs)
+        back.click(back_two, [chatbot, gate, trail], [chatbot, gate, who, trail])
+        start_over.click(reset, [gate], outputs)
+        page.load(boot, [gate], [gate, session_hold])
     return page
 
 
 def main() -> None:
-    key = os.getenv("OPENAI_API_KEY") or ""
-    if not key.startswith("sk-"):
-        raise SystemExit("OPENAI_API_KEY is missing from .env. Do not paste the key into chat.")
-    build_page(build_manager()).launch(server_name="127.0.0.1", server_port=7860, inbrowser=True, css=CHAT_CSS)
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    build_page().launch(
+        server_name="127.0.0.1",
+        server_port=int(os.environ.get("PORT", "7860")),
+        inbrowser=True,
+        css=CHAT_CSS,
+        head="<script>\n" + PIN_JS + "\n" + SSE_JS + "\n</script>",
+        allowed_paths=[str(root / "data")],
+    )
 
 
 if __name__ == "__main__":
