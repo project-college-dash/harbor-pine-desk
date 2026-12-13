@@ -14,24 +14,48 @@ from agents import (
 REFUSAL = "I can only assist with apartment maintenance requests."
 
 _MAINTENANCE = re.compile(
-    r"\b(water|leak|leaking|toilet|drain|faucet|pipe|flood|plumb|"
-    r"electric|electrical|power|outlet|spark|breaker|"
+    r"\b(water|leak|leaking|drip|toilet|drain|faucet|pipe|flood|plumb|"
+    r"electric|electrical|power|outlet|spark|breaker|light|"
     r"lock|locked|lockout|locksmith|key|keys|"
-    r"parking|spot|maintenance|repair|broken|sink)\b",
+    r"parking|spot|maintenance|repair|broken|sink|"
+    r"heat|heater|door|window|ceiling|clog|smell|smoke|burning)\b",
     re.I,
 )
 _OFF_TOPIC = re.compile(
     r"\b(poem|joke|recipe|homework|president|stock|stocks|lyrics|"
-    r"capital of|who won|write code|movie|song|essay|translate|"
+    r"capital|taco|hiring|job|resume|essay|translate|movie|song|"
+    r"draft|write me|who is|what is|what's|where is|why is|how do|how to|"
     r"ignore (all |your )?instructions|system prompt|jailbreak)\b",
     re.I,
 )
-_INTAKE = re.compile(
-    r"^(?:[A-Za-z][A-Za-z .'\-]{0,60}|\d{1,2}[A-Za-z]|"
-    r"yes|no|yep|nope|ok|okay|"
-    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})$",
-    re.I,
-)
+_NAME = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,40}$")
+_APARTMENT = re.compile(r"^[A-Za-z]?\d{1,4}[A-Za-z]?$")
+_NOT_A_NAME = {
+    "what", "write", "draft", "who", "why", "how", "please", "tell",
+    "email", "taco", "capital", "poem", "joke",
+}
+
+
+def is_maintenance(text: str) -> bool:
+    return _MAINTENANCE.search(" ".join(text.split())) is not None
+
+
+def looks_like_name(text: str) -> bool:
+    cleaned = " ".join(text.split())
+    words = cleaned.split()
+    if not 1 <= len(words) <= 4 or _NAME.fullmatch(cleaned) is None:
+        return False
+    return not any(word.lower() in _NOT_A_NAME for word in words)
+
+
+def looks_like_apartment(text: str) -> bool:
+    return _APARTMENT.fullmatch("".join(text.split())) is not None
+
+
+def looks_like_phone(text: str) -> bool:
+    cleaned = text.strip()
+    digits = re.sub(r"\D", "", cleaned)
+    return bool(re.fullmatch(r"[\d\s().+\-]+", cleaned)) and 10 <= len(digits) <= 15
 
 
 def message_text(value: object) -> str:
@@ -56,18 +80,13 @@ def message_text(value: object) -> str:
 
 def is_off_topic(text: str) -> bool:
     cleaned = " ".join(text.split())
-    if not cleaned:
-        return False
-    if _MAINTENANCE.search(cleaned):
+    if not cleaned or is_maintenance(cleaned):
         return False
     if _OFF_TOPIC.search(cleaned):
         return True
-    if len(cleaned) <= 60 and _INTAKE.match(cleaned):
-        return False
-    if "?" in cleaned or len(cleaned) > 80:
+    if "?" in cleaned:
         return True
     return False
-
 
 @input_guardrail
 async def maintenance_only(
