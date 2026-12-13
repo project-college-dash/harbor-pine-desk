@@ -1,7 +1,7 @@
 ---
 title: Harbor and Pine Night Desk
 emoji: "🏢"
-colorFrom: slate
+colorFrom: gray
 colorTo: blue
 sdk: gradio
 sdk_version: 6.33.0
