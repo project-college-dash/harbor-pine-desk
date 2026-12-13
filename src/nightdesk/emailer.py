@@ -189,6 +189,18 @@ def _mark_send() -> None:
         )
 
 
+def _safe_error(exc: Exception) -> str:
+    raw = getattr(exc, "smtp_error", None) or exc
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", "replace")
+    else:
+        text = str(raw)
+    for secret in (_password(), _from_address(), _manager_address()):
+        if secret:
+            text = text.replace(secret, "the mailbox")
+    return " ".join(text.split())[:180]
+
+
 def _smtp_send(to_email: str, subject: str, body: str) -> str:
     sender = _from_address()
     password = _password()
@@ -201,17 +213,25 @@ def _smtp_send(to_email: str, subject: str, body: str) -> str:
     message["To"] = to_email
     message["Subject"] = subject
     message.set_content(body)
-    try:
-        with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as smtp:
-            smtp.ehlo()
-            smtp.starttls()
-            smtp.ehlo()
-            smtp.login(sender, password)
-            smtp.send_message(message)
-    except Exception:
-        return "The mail server refused the message. Nothing was sent."
-    _mark_send()
-    return f"Sent to {to_email}."
+    last_error = "no response"
+    for port, use_ssl in ((587, False), (465, True)):
+        try:
+            if use_ssl:
+                smtp = smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=20)
+            else:
+                smtp = smtplib.SMTP("smtp.gmail.com", port, timeout=20)
+            with smtp:
+                if not use_ssl:
+                    smtp.ehlo()
+                    smtp.starttls()
+                    smtp.ehlo()
+                smtp.login(sender, password)
+                smtp.send_message(message, from_addr=sender, to_addrs=[to_email])
+            _mark_send()
+            return f"Sent to {to_email}."
+        except Exception as exc:
+            last_error = _safe_error(exc)
+    return f"The mail server refused the message. {last_error} Nothing was sent."
 
 
 def send_saved(outbox_id: int) -> str:
@@ -235,8 +255,7 @@ def send_manager(subject: str, body: str) -> str:
 
 def visible_email(to_email: str, subject: str, body: str) -> str:
     visible = body.split("\n\nChat snapshot:\n", 1)[0].strip()
-    sender = _from_address() or "Harbor and Pine leasing office"
-    return f"From: {sender}\nTo: {to_email}\nSubject: {subject}\n\n{visible}"
+    return f"To: {to_email}\nSubject: {subject}\n\n{visible}"
 
 
 def main() -> None:

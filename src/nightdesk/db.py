@@ -6,6 +6,7 @@ From the project root:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,13 +43,6 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 """
 
-SEED_TENANTS = [
-    ("Ruth Okonkwo", "4B", "(425) 555-0148", "ruth.okonkwo@example.com", "P-12"),
-    ("Chris Daley", "2C", "(425) 555-0166", "chris.daley@example.com", None),
-    ("Samira Qureshi", "7A", "(425) 555-0133", "samira.qureshi@example.com", "P-3"),
-    ("Jordan Hale", "12A", "(425) 555-0194", "jordan.hale@example.com", None),
-]
-
 
 def connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -65,21 +59,23 @@ def _now() -> str:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
-        if conn.execute("SELECT COUNT(*) AS n FROM tenants").fetchone()["n"] == 0:
-            now = _now()
-            conn.executemany(
-                """
-                INSERT INTO tenants
-                  (full_name, apartment, phone, email, parking_spot, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                [(*row, now) for row in SEED_TENANTS],
-            )
         if conn.execute("SELECT COUNT(*) AS n FROM guest_spots").fetchone()["n"] == 0:
             conn.executemany(
                 "INSERT INTO guest_spots (code, available) VALUES (?, 1)",
                 [(f"G{i}",) for i in range(1, 11)],
             )
+        _ensure_name_columns(conn)
+        if os.getenv("NIGHTDESK_RESET") == "1":
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "outbox" in tables:
+                conn.execute("DELETE FROM outbox")
+            conn.execute("DELETE FROM tickets")
+            conn.execute("DELETE FROM tenants")
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(guest_spots)")]
+            if "tenant_id" in columns:
+                conn.execute("UPDATE guest_spots SET available = 1, tenant_id = NULL")
+            else:
+                conn.execute("UPDATE guest_spots SET available = 1")
 
 
 def _norm_apt(apartment: str) -> str:
@@ -104,6 +100,29 @@ class Lookup:
     parking_spot: str | None = None
 
 
+def _ensure_name_columns(conn: sqlite3.Connection) -> None:
+    names = {row["name"] for row in conn.execute("PRAGMA table_info(tenants)")}
+    if "first_name" not in names:
+        conn.execute("ALTER TABLE tenants ADD COLUMN first_name TEXT")
+    if "last_name" not in names:
+        conn.execute("ALTER TABLE tenants ADD COLUMN last_name TEXT")
+    rows = conn.execute("SELECT id, full_name, first_name FROM tenants").fetchall()
+    for row in rows:
+        if row["first_name"]:
+            continue
+        parts = (row["full_name"] or "").split(None, 1)
+        first = parts[0] if parts else ""
+        last = parts[1] if len(parts) > 1 else ""
+        conn.execute(
+            "UPDATE tenants SET first_name = ?, last_name = ? WHERE id = ?",
+            (first, last, row["id"]),
+        )
+
+
+def _name_key(value: str) -> str:
+    return " ".join((value or "").casefold().split())
+
+
 def find_tenant(name: str, apartment: str) -> Lookup:
     init_db()
     apt = _norm_apt(apartment)
@@ -114,7 +133,7 @@ def find_tenant(name: str, apartment: str) -> Lookup:
         return Lookup(status="unknown", score=0.0)
     best = max(same_apt, key=lambda row: _score(name, row["full_name"]))
     score = _score(name, best["full_name"])
-    found = Lookup(
+    return Lookup(
         status="matched" if score >= 0.72 else "name_mismatch",
         score=score,
         tenant_id=best["id"],
@@ -122,25 +141,70 @@ def find_tenant(name: str, apartment: str) -> Lookup:
         apartment=best["apartment"],
         parking_spot=best["parking_spot"],
     )
-    return found
 
 
 def insert_tenant(full_name: str, apartment: str, phone: str, email: str) -> int:
     init_db()
+    parts = full_name.strip().split(None, 1)
+    first = parts[0] if parts else ""
+    last = parts[1] if len(parts) > 1 else ""
     apt = _norm_apt(apartment)
     with connect() as conn:
-        taken = conn.execute("SELECT apartment FROM tenants").fetchall()
-        if any(_norm_apt(row["apartment"]) == apt for row in taken):
+        rows = conn.execute(
+            "SELECT full_name, first_name, last_name, apartment FROM tenants"
+        ).fetchall()
+        for row in rows:
+            same_name = _name_key(row["first_name"] or "") == _name_key(first) and _name_key(
+                row["last_name"] or ""
+            ) == _name_key(last)
+            if same_name and first and last:
+                raise ValueError(
+                    f"{row['full_name']} is already registered in apartment {row['apartment']}."
+                )
+        if any(_norm_apt(row["apartment"]) == apt for row in rows):
             raise ValueError(f"Apartment {apt} is already registered")
         cursor = conn.execute(
             """
             INSERT INTO tenants
-              (full_name, apartment, phone, email, parking_spot, created_at)
-            VALUES (?, ?, ?, ?, NULL, ?)
+              (full_name, apartment, phone, email, parking_spot, created_at, first_name, last_name)
+            VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
             """,
-            (full_name.strip(), apt, phone.strip(), email.strip(), _now()),
+            (full_name.strip(), apt, phone.strip(), email.strip(), _now(), first, last),
         )
         return int(cursor.lastrowid)
+
+
+@dataclass
+class Identity:
+    status: str
+    tenant_id: int | None = None
+    other_apartment: str | None = None
+    full_name: str | None = None
+
+
+def lookup_identity(first: str, last: str, apartment: str) -> Identity:
+    init_db()
+    apt = _norm_apt(apartment)
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM tenants").fetchall()
+    for row in rows:
+        same_name = _name_key(row["first_name"] or "") == _name_key(first) and _name_key(
+            row["last_name"] or ""
+        ) == _name_key(last)
+        same_apt = _norm_apt(row["apartment"]) == apt
+        if same_name and same_apt:
+            return Identity("matched", int(row["id"]), None, row["full_name"])
+    for row in rows:
+        same_name = _name_key(row["first_name"] or "") == _name_key(first) and _name_key(
+            row["last_name"] or ""
+        ) == _name_key(last)
+        if same_name:
+            return Identity("other_apartment", int(row["id"]), row["apartment"], row["full_name"])
+    for row in rows:
+        if _norm_apt(row["apartment"]) == apt:
+            return Identity("apartment_taken", int(row["id"]), row["apartment"], row["full_name"])
+    return Identity("unknown")
+
 
 def tenant_profile(tenant_id: int) -> dict | None:
     init_db()
@@ -166,19 +230,10 @@ def update_contact(tenant_id: int, *, phone: str | None = None, email: str | Non
 
 def main() -> None:
     init_db()
-    checks = [
-        ("Ruth Okonko", "4b"),
-        ("bob smith", "4B"),
-        ("Jordan Hale", "12A"),
-        ("Alex Kim", "9Z"),
-    ]
+    with connect() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM tenants").fetchone()[0]
     print(f"database: {DB_PATH}")
-    for name, apartment in checks:
-        hit = find_tenant(name, apartment)
-        print(
-            f"{name!r} {apartment!r} -> {hit.status} "
-            f"score={hit.score:.2f} name={hit.full_name} spot={hit.parking_spot}"
-        )
+    print(f"tenants: {count}")
 
 
 if __name__ == "__main__":
