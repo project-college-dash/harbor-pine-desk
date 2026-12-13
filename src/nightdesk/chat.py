@@ -132,17 +132,40 @@ def good_part(value: str) -> bool:
     return NAME_PART.fullmatch(value.strip()) is not None and looks_like_name(value.strip())
 
 
-def snapshot(history) -> str:
+def plain_text(content) -> str:
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or item.get("content") or ""))
+            else:
+                parts.append(str(getattr(item, "text", "") or getattr(item, "content", "")))
+        text = "\n".join(parts)
+    else:
+        text = str(getattr(content, "text", "") or getattr(content, "content", "") or content)
+    return text.replace("**", "").strip()
+
+
+def snapshot(history, resident_name: str) -> str:
+    who_user = resident_name.strip() or "Resident"
     lines = []
     for item in history or []:
-        if not isinstance(item, dict):
-            continue
-        text = str(item.get("content", "")).strip()
+        if isinstance(item, dict):
+            role = item.get("role")
+            content = item.get("content", "")
+        else:
+            role = getattr(item, "role", None)
+            content = getattr(item, "content", "")
+        text = plain_text(content)
         if not text or text.startswith("To:"):
             continue
-        who = "Resident" if item.get("role") == "user" else "Desk"
+        who = who_user if role == "user" else "Agent"
         lines.append(f"{who}: {text}")
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def profile_view(row: dict | None, note: str = "") -> str:
@@ -361,7 +384,7 @@ def build_page(agent):
             return history, str(ticket_id), None, "stage", stage_button_on()
         staged = stage_email(
             row["full_name"], row["apartment"], ticket_id, row["email"], typed_email,
-            row["summary"], step, snapshot(history), "",
+            row["summary"], step, snapshot(history, row["full_name"]), "",
         )
         if not staged.ok or staged.outbox_id is None:
             history.append({"role": "assistant", "content": staged.message})
