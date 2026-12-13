@@ -1,0 +1,26 @@
+[project]
+name = "nightdesk"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ddgs>=9.16.1",
+    "gradio>=6.33.0",
+    "httpx>=0.29.0",
+    "openai-agents>=0.27.0",
+    "pypdf>=7.3.1",
+    "python-dotenv>=1.2.4",
+    "reportlab>=5.1.3",
+]
+
+[project.scripts]
+nightdesk = "nightdesk:main"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "nightdesk"
+module-root = "src"
