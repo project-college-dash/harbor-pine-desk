@@ -18,7 +18,7 @@ from nightdesk.guardrails import REFUSAL, is_biased, is_maintenance, is_off_topi
 from nightdesk.guides import guide_section
 from nightdesk.housekeeping import sweep
 from nightdesk.live_tools import everett_temperature
-from nightdesk.llm import ask
+from nightdesk.llm import ask, ask_pair
 from nightdesk.llm_stats import report as llm_report
 from nightdesk.llm_stats import tick as llm_tick
 from nightdesk.managers import ShopQuery, plan_tools
@@ -35,6 +35,7 @@ from nightdesk.records import (
     home_by_code,
     line_for,
     mark_status,
+    load_pref,
     save_pref,
     search_homes,
     write_lease,
@@ -376,6 +377,7 @@ def _dispatch(text: str, state: dict):
         "shop_must": _shop_must,
         "shop_radius": _shop_radius,
         "results": _results,
+        "sign_pick": _sign_pick,
         "checkout_phone": _checkout_phone,
         "checkout_email": _checkout_email,
         "end_confirm": _end_confirm,
@@ -395,24 +397,55 @@ def _pretty_name(text: str) -> str:
     return " ".join(words)
 
 
+def _known_place(state: dict) -> tuple[str, str] | None:
+    if state.get("city") and state.get("state"):
+        return str(state["city"]), str(state["state"])
+    key = _key(state)
+    if not key:
+        return None
+    pref = load_pref(key)
+    if pref and pref.get("city") and pref.get("state"):
+        state["city"] = pref["city"]
+        state["state"] = pref["state"]
+        if pref.get("beds") and not state.get("beds"):
+            state["beds"] = pref["beds"]
+        if pref.get("max_rent") and not state.get("max_rent"):
+            state["max_rent"] = pref["max_rent"]
+        if pref.get("radius") and not state.get("radius"):
+            state["radius"] = pref["radius"]
+        return str(pref["city"]), str(pref["state"])
+    return None
+
+
 def _places(text: str, state: dict, steps: list[str]):
-    cleaned = re.sub(
-        r"\b(restaurants?|cafes?|coffee|shops?|shopping|malls?|grocer(?:y|ies)|supermarkets?|"
-        r"pharmac(?:y|ies)|parks?|places|to|eat|near|nearby|around|in|the|a|an|what|are|is|show|me|find)\b",
-        " ",
-        text,
-        flags=re.I,
-    )
-    found = parse_place(cleaned) or parse_place(text)
-    if found:
-        city, region = found
-    elif state.get("city") and state.get("state"):
-        city, region = state["city"], state["state"]
+    remembered = _known_place(state)
+    if remembered:
+        city, region = remembered
     else:
-        city, region = "Everett", "WA"
+        cleaned = re.sub(
+            r"\b(restaurants?|cafes?|coffee|shops?|shopping|malls?|grocer(?:y|ies)|supermarkets?|"
+            r"pharmac(?:y|ies)|parks?|places|to|eat|near|nearby|around|in|the|a|an|what|are|is|show|me|find)\b",
+            " ",
+            text,
+            flags=re.I,
+        )
+        found = parse_place(cleaned) or parse_place(text)
+        if found:
+            city, region = found
+        else:
+            city, region = "Everett", "WA"
     lat, lon, how = locate(city, region)
     steps.append(f"Looked up nearby places. The pin is {how}.")
-    return _finish(nearby_text(text, city, region, lat, lon), state, steps, text)
+    body = nearby_text(text, city, region, lat, lon)
+    if state.get("beds") and state.get("max_rent"):
+        body += (
+            f"\nSaved search: {state['beds']} bedrooms, up to ${state['max_rent']}, "
+            f"within {state.get('radius') or 25} miles of {city}, {region}."
+        )
+    links = portals(city, region)
+    body += "\nOther apartments in this saved area, on Zillow, Redfin, Apartments.com, and the other portals:"
+    body += "\n" + "\n".join(f"{title}: {url}" for title, url in links)
+    return _finish(body, state, steps, text)
 
 
 def _remember_model(state: dict, steps: list[str], client: str, model: str) -> None:
@@ -431,7 +464,7 @@ def _category_note(kind: str, state: dict, steps: list[str]) -> str:
     found = serper_links(f"apartment {kind} safety official help")
     reply = ""
     if os.getenv("NIGHTDESK_SKIP_LIVE") != "1":
-        reply, client, model = ask(
+        reply, client, model = ask_pair(
             "maintenance",
             (
                 "You are given exactly 5 apartment maintenance issues. "
@@ -439,6 +472,11 @@ def _category_note(kind: str, state: dict, steps: list[str]) -> str:
                 "Do not invent a phone number, a price, or a link. Do not add a sixth line."
             ),
             f"Category: {kind}\nIssues:\n{numbered}\nAllowed link:\n{link}",
+            merge_instructions=(
+                "Merge the two drafts into exactly 5 lines. "
+                "Line N is the safer resolution for issue N. "
+                "Do not invent a phone number, a price, or a link. Do not add a sixth line."
+            ),
             max_tokens=360,
         )
         _remember_model(state, steps, client, model)
@@ -459,9 +497,22 @@ def _command(text: str, state: dict, steps: list[str]):
         short_name = state["phase"] in {"first_name", "last_name"} and len(text.split()) < 3 and "?" not in text
         if not short_name:
             return _places(text, state, steps)
-    if word in {"stats", "llm stats"}:
+    stats_match = re.fullmatch(r"(?:stats|llm stats)(?:\s+(\d+))?", word)
+    if stats_match is not None:
         steps.append("Read the model counters.")
-        return _finish(llm_report(), state, steps, text)
+        raw_days = stats_match.group(1)
+        if raw_days is None:
+            return _finish(llm_report(), state, steps, text)
+        days = int(raw_days)
+        if not 1 <= days <= 10:
+            return _finish(
+                "Use a day count from 1 to 10. Example: stats 5.\n"
+                "You can also query stats 5, where 5 is the number of days (1 to 10).",
+                state,
+                steps,
+                text,
+            )
+        return _finish(llm_report(days), state, steps, text)
     if word in {"help", "commands"}:
         return _finish(_commands() + " " + _prompt(state), state, steps, text)
     if word == "home":
@@ -487,7 +538,7 @@ def _command(text: str, state: dict, steps: list[str]):
         if not state.get("first"):
             return None
         return _results(text, state, steps)
-    if word in {"sign", "checkout"} or re.fullmatch(r"(sign|checkout)\s+\d+", word):
+    if word in {"sign", "checkout"} or re.fullmatch(r"(sign|checkout)\s+\S+", word):
         if not state.get("first"):
             return None
         return _begin_checkout(text, state, steps)
@@ -1128,32 +1179,115 @@ def _results(text: str, state: dict, steps: list[str]):
         if not 0 <= index < len(rows):
             return _finish("That number is not on your list.", state, steps, text)
         return _finish(drop_cart(_key(state), rows[index]["unit_code"]), state, steps, text)
-    if lowered in {"checkout", "sign"} or re.fullmatch(r"(?:checkout|sign)\s+\d+", lowered):
+    if lowered in {"checkout", "sign"} or re.fullmatch(r"(?:checkout|sign)\s+\S+", lowered):
         return _begin_checkout(text, state, steps)
     if is_off_topic(text):
         return _refuse(state, steps, text)
     return _finish("Reply save and a number, wider, narrower, sign, or home.", state, steps, text)
 
 
+def _saved_list(rows: list[dict]) -> str:
+    lines = ["Saved apartments:"]
+    lines.extend(f"{index}. {row['unit_code']}" for index, row in enumerate(rows, 1))
+    return "\n".join(lines)
+
+
+def _pick_saved(rows: list[dict], token: str) -> str | None:
+    token = token.strip()
+    if token.isdigit():
+        index = int(token) - 1
+        if 0 <= index < len(rows):
+            return str(rows[index]["unit_code"])
+        return None
+    code = token.upper()
+    for row in rows:
+        if str(row["unit_code"]).upper() == code:
+            return str(row["unit_code"])
+    return None
+
+
+def _empty_sign(state: dict, steps: list[str], text: str):
+    state["phase"] = "results" if state.get("city") else "shop_city"
+    if state.get("city"):
+        nxt = "Reply save and a number from the search, for example save 1."
+    else:
+        nxt = "Reply shop, choose a home, then reply save and a number."
+    return _finish(
+        "You need to save an apartment before you can sign. "
+        "Shop first, then save a home you want to rent. "
+        f"Nothing is signed yet. {nxt}",
+        state,
+        steps,
+        text,
+    )
+
+
 def _begin_checkout(text: str, state: dict, steps: list[str]):
     rows = cart_rows(_key(state))
     if not rows:
-        return _finish("Your list is empty. Reply save 1 to keep the first home.", state, steps, text)
-    match = re.fullmatch(r"(?:checkout|sign)\s+(\d+)", text.lower())
+        return _empty_sign(state, steps, text)
+    match = re.fullmatch(r"(?:checkout|sign)\s+(\S+)", text.lower())
     if match:
-        index = int(match.group(1)) - 1
-        if not 0 <= index < len(rows):
-            return _finish("That number is not on your list.", state, steps, text)
-        unit = rows[index]["unit_code"]
-    elif len(rows) == 1:
-        unit = rows[0]["unit_code"]
+        unit = _pick_saved(rows, match.group(1))
+        if unit is None:
+            state["phase"] = "sign_pick"
+            return _finish(
+                "That apartment is not on your saved list.\n"
+                + _saved_list(rows)
+                + "\nReply with one apartment number from this list.",
+                state,
+                steps,
+                text,
+            )
+    elif len(rows) > 1:
+        state["phase"] = "sign_pick"
+        return _finish(
+            "These apartments are saved. Enter one apartment number to sign. "
+            "Example: sign 1, or the apartment code.\n" + _saved_list(rows),
+            state,
+            steps,
+            text,
+        )
     else:
-        lines = [f"{index}. {row['unit_code']}" for index, row in enumerate(rows, 1)]
-        return _finish("Which saved home? Reply sign and a number.\n" + "\n".join(lines), state, steps, text)
+        unit = str(rows[0]["unit_code"])
+    return _move_to_sign(unit, state, steps, text, rows)
+
+
+def _sign_pick(text: str, state: dict, steps: list[str]):
+    rows = cart_rows(_key(state))
+    if not rows:
+        return _empty_sign(state, steps, text)
+    token = re.sub(r"^(?:sign|checkout)\s+", "", text.strip(), flags=re.I)
+    unit = _pick_saved(rows, token)
+    if unit is None:
+        return _finish(
+            "Reply with one saved apartment number.\n" + _saved_list(rows),
+            state,
+            steps,
+            text,
+        )
+    return _move_to_sign(unit, state, steps, text, rows)
+
+
+def _move_to_sign(unit: str, state: dict, steps: list[str], text: str, rows: list[dict] | None = None):
+    if _active(state):
+        state["phase"] = "menu"
+        return _finish(
+            "End the current lease before signing a different home. Reply end lease. "
+            "Your saved apartments are still saved.",
+            state,
+            steps,
+            text,
+        )
+    shown = _saved_list(rows or cart_rows(_key(state)))
+    drop_cart(_key(state), unit)
     state["checkout_unit"] = unit
     steps.append("Manager selected " + ", ".join(plan_tools("checkout lease")) + ".")
-    if _active(state):
-        return _finish("End the current lease before signing a different home. Reply end lease.", state, steps, text)
+    steps.append(f"Moved {unit} from saved to sign.")
+    intro = (
+        f"{shown}\n"
+        f"I removed {unit} from your saved list and started the lease for that apartment."
+    )
     row = tenant_profile(int(state["tenant_id"])) if state.get("tenant_id") else None
     if row and row.get("phone") and not state.get("phone"):
         state["phone"] = row["phone"]
@@ -1161,11 +1295,11 @@ def _begin_checkout(text: str, state: dict, steps: list[str]):
         state["email"] = row["email"]
     if not state.get("phone"):
         state["phase"] = "checkout_phone"
-        return _finish("What phone number should I put on the lease?", state, steps, text)
+        return _finish(intro + " What phone number should I put on the lease?", state, steps, text)
     if not state.get("email"):
         state["phase"] = "checkout_email"
-        return _finish("What email should I put on the lease?", state, steps, text)
-    return _sign(state, steps, text)
+        return _finish(intro + " What email should I put on the lease?", state, steps, text)
+    return _sign(state, steps, text, intro)
 
 
 def _checkout_phone(text: str, state: dict, steps: list[str]):
@@ -1187,7 +1321,7 @@ def _checkout_email(text: str, state: dict, steps: list[str]):
     return _sign(state, steps, text)
 
 
-def _sign(state: dict, steps: list[str], text: str):
+def _sign(state: dict, steps: list[str], text: str, intro: str = ""):
     unit = state.get("checkout_unit") or ""
     home = home_by_code(unit)
     if home is None or (home.get("status") or "available") != "available":
@@ -1251,8 +1385,9 @@ def _sign(state: dict, steps: list[str], text: str):
     except Exception:
         others = ""
     extra = f" {others}" if others else ""
+    prefix = (intro + " ") if intro else ""
     return _finish(
-        f"Lease {lease_id} is signed for {unit} in {home.get('building')}, floor {home.get('floor')}. "
+        f"{prefix}Lease {lease_id} is signed for {unit} in {home.get('building')}, floor {home.get('floor')}. "
         f"Rent ${home.get('rent')}. Deposit ${home.get('rent')}. Notice 20 days. Termination fee on this form is $0 "
         f"if you later reply end lease. {_profile(tenant_id)} {_menu()}{extra}",
         state, steps, text,

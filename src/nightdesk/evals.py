@@ -336,8 +336,8 @@ def llm_only_on_shop_and_maintenance() -> None:
     calls: list[str] = []
     seen: list[str] = []
 
-    def fake(task, instructions, text, max_tokens=280):
-        del instructions, max_tokens
+    def fake(task, instructions, text, max_tokens=280, **_extra):
+        del instructions, max_tokens, _extra
         calls.append(task)
         seen.append(text)
         if task == "maintenance":
@@ -349,10 +349,12 @@ def llm_only_on_shop_and_maintenance() -> None:
     previous_serper = os.environ.get("SERPER_API_KEY")
     previous_weather = area.weather_line
     previous_ask = flow.ask
+    previous_pair = flow.ask_pair
     os.environ["NIGHTDESK_SKIP_LIVE"] = "0"
     os.environ["SERPER_API_KEY"] = ""
     area.weather_line = lambda *args, **kwargs: "About 40 F right now."
     flow.ask = fake
+    flow.ask_pair = fake
     try:
         state = fresh_state()
         state["session_id"] = uuid.uuid4().hex
@@ -394,6 +396,7 @@ def llm_only_on_shop_and_maintenance() -> None:
         check("opening the ticket does not call a model", calls == [] and "ticket" in answer.lower(), answer[-240:])
     finally:
         flow.ask = previous_ask
+        flow.ask_pair = previous_pair
         area.weather_line = previous_weather
         if previous_skip is None:
             os.environ.pop("NIGHTDESK_SKIP_LIVE", None)
@@ -404,6 +407,78 @@ def llm_only_on_shop_and_maintenance() -> None:
         else:
             os.environ["SERPER_API_KEY"] = previous_serper
         wipe("Nia", "Cole")
+
+
+def pair_merges_two_free_clients() -> None:
+    import random
+
+    import nightdesk.llm as llm
+
+    order: list[str] = []
+
+    def fake_client(name: str):
+        def run(instructions: str, text: str, max_tokens: int):
+            del text, max_tokens
+            order.append(name)
+            if "merge" in instructions.lower():
+                content = "\n".join(f"{number}. merged step" for number in range(1, 6))
+            else:
+                content = "\n".join(f"{number}. draft {name}" for number in range(1, 6))
+            return {
+                "content": content,
+                "ok": True,
+                "throttled": False,
+                "missing": False,
+                "status": 200,
+                "transport": "http",
+                "tokens": 3,
+                "latency_ms": 1,
+                "model": name.replace("_client", "-free"),
+            }
+
+        return run
+
+    previous_calls = dict(llm._CALLS)
+    previous_ready = llm.ready_clients
+    previous_note = llm.note_call
+    previous_shuffle = random.shuffle
+    previous_skip = os.environ.get("NIGHTDESK_SKIP_LIVE")
+    os.environ["NIGHTDESK_SKIP_LIVE"] = "0"
+    llm.ready_clients = lambda: ["google_client", "nvidia_client", "openrouter_client"]
+    llm.note_call = lambda *args, **kwargs: None
+    llm._CALLS = {
+        "google_client": fake_client("google_client"),
+        "nvidia_client": fake_client("nvidia_client"),
+        "openrouter_client": fake_client("openrouter_client"),
+        "openai_client": fake_client("openai_client"),
+        "grok_client": fake_client("grok_client"),
+    }
+
+    def stable(seq):
+        seq[:] = sorted(seq)
+
+    random.shuffle = stable
+    try:
+        text, client, model = llm.ask_pair(
+            "maintenance",
+            "Write exactly 5 lines.",
+            "Issues",
+            merge_instructions="Merge the drafts into exactly 5 lines.",
+        )
+        check("two free clients then a merge", order == ["google_client", "nvidia_client", "openrouter_client"], str(order))
+        check("paid clients stay unused", "openai_client" not in order and "grok_client" not in order)
+        check("merged lines kept", text is not None and text.count("merged step") == 5, text or "")
+        check("both clients are named", "google_client" in client and "nvidia_client" in client and "openrouter_client" in client, client)
+        check("merge model is named", "merged by" in model, model)
+    finally:
+        llm._CALLS = previous_calls
+        llm.ready_clients = previous_ready
+        llm.note_call = previous_note
+        random.shuffle = previous_shuffle
+        if previous_skip is None:
+            os.environ.pop("NIGHTDESK_SKIP_LIVE", None)
+        else:
+            os.environ["NIGHTDESK_SKIP_LIVE"] = previous_skip
 
 
 def page_builds() -> None:
@@ -424,6 +499,7 @@ def main() -> None:
     maintenance_and_extend()
     cleanup_and_packet()
     llm_only_on_shop_and_maintenance()
+    pair_merges_two_free_clients()
     page_builds()
     print("evals -> passed")
 

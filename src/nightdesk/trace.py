@@ -81,6 +81,13 @@ def emit(name: str) -> None:
         else:
             recent.append(name)
         _put(bucket, {"fn": name, "recent": list(recent)})
+    try:
+        from nightdesk.llm_stats import note_run
+
+        kind = "agent" if name == "turn" or name.startswith("_") else "tool"
+        note_run(kind, name)
+    except Exception:
+        return
 
 
 def snapshot(session_id: str) -> list[str]:
