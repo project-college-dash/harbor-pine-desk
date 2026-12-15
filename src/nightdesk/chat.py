@@ -1,7 +1,7 @@
 """One chat window.
 
-Start Over clears this session. Enter sends the box.
-Back 2-Step asks the desk to repeat the prompt from two steps ago.
+The top bar is Harbor and Pine, Start over, and the city.
+Back repeats an earlier prompt. The round arrow sends the box.
 """
 
 from __future__ import annotations
@@ -27,18 +27,17 @@ html, body, gradio-app {
   max-height: 100dvh !important;
   overflow: hidden !important;
 }
-.gradio-container .app, .gradio-container .main, .gradio-container .wrap,
-.gradio-container .contain, .gradio-container .form {
+.gradio-container, .gradio-container .app, .gradio-container .main,
+.gradio-container .wrap, .gradio-container .contain, .gradio-container .form {
   background: #ffffff !important;
   color: #1c1c1c !important;
   font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
-  min-height: 0 !important;
 }
 .gradio-container {
-  max-width: 920px !important;
-  width: min(920px, calc(100% - 28px)) !important;
+  max-width: 760px !important;
+  width: min(760px, calc(100% - 20px)) !important;
   margin: 0 auto !important;
-  padding: 16px 0 10px !important;
+  padding: 10px 0 8px !important;
   box-sizing: border-box !important;
   display: flex !important;
   flex-direction: column !important;
@@ -46,111 +45,91 @@ html, body, gradio-app {
   height: 100dvh !important;
   max-height: 100dvh !important;
   overflow: hidden !important;
-  background: #ffffff !important;
-  color: #1c1c1c !important;
-  font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
-}
-#banner-slot, #banner-slot > .html-container, #banner-slot .prose {
-  display: block !important;
-  visibility: visible !important;
-  opacity: 1 !important;
-  height: auto !important;
-  min-height: 86px !important;
-  max-height: none !important;
-  flex: 0 0 auto !important;
-  overflow: visible !important;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  padding: 0 !important;
-  margin: 0 !important;
-}
-.pine-banner {
-  background: #385750 !important;
-  border-radius: 16px !important;
-  padding: 16px 22px 15px !important;
-  box-sizing: border-box !important;
-}
-.pine-banner h1 {
-  margin: 0 !important;
-  padding: 0 !important;
-  color: #ffffff !important;
-  background: transparent !important;
-  font-size: 1.55rem !important;
-  font-weight: 700 !important;
-  letter-spacing: -0.02em !important;
-  line-height: 1.2 !important;
-}
-.pine-banner .sub {
-  margin: 3px 0 0 !important;
-  color: #f3f7f6 !important;
-  font-size: 1.02rem !important;
-  font-weight: 500 !important;
-  line-height: 1.3 !important;
 }
 #top-bar {
-  position: static !important;
-  transform: none !important;
-  width: 100% !important;
-  flex: 0 0 auto !important;
-  min-height: 46px !important;
-  height: auto !important;
-  z-index: 2;
-  background: transparent !important;
-  align-items: center !important;
-  flex-wrap: nowrap !important;
-  gap: 12px !important;
-  padding: 2px 0 0 !important;
-  margin: 0 !important;
-  border: none !important;
-  box-shadow: none !important;
-  box-sizing: border-box;
-}
-#dock {
-  position: static !important;
-  transform: none !important;
-  width: 100% !important;
-  flex: 0 0 auto !important;
-  z-index: 4 !important;
-  background: #ffffff !important;
-  padding: 2px 0 4px !important;
-  margin: 0 !important;
-  border: none !important;
-  box-shadow: none !important;
-  box-sizing: border-box !important;
-  gap: 10px !important;
-}
-#action-row, #action-row > div {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
-  gap: 12px !important;
+  align-items: center !important;
+  gap: 8px !important;
   width: 100% !important;
+  flex: 0 0 auto !important;
+  min-height: 56px !important;
+  height: auto !important;
   margin: 0 !important;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  padding: 8px 14px 8px 8px !important;
+  box-sizing: border-box !important;
+  border-radius: 999px !important;
+  border: 1px solid #e7e7e7 !important;
+  background: rgba(255, 255, 255, 0.9) !important;
+  backdrop-filter: blur(16px) !important;
+  box-shadow: 0 8px 24px rgba(20, 20, 20, 0.06) !important;
+  z-index: 5;
 }
-#enter-btn { flex: 1 1 44% !important; min-width: 0 !important; }
-#back-btn { flex: 1 1 56% !important; min-width: 0 !important; }
+#brand-slot, #brand-slot > .html-container, #brand-slot .prose, #brand-slot .prose p {
+  width: auto !important;
+  max-width: none !important;
+  min-height: 0 !important;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+#top-bar > div:nth-child(1),
+#top-bar > div:nth-child(2),
+#start-over, #back-btn, #enter-btn {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+#top-bar > div:nth-child(3), #who-line {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+.brand-pill {
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  box-sizing: border-box !important;
+  height: 52px !important;
+  min-height: 52px !important;
+  background: #385750 !important;
+  color: #ffffff !important;
+  border-radius: 999px !important;
+  padding: 6px 16px !important;
+  line-height: 1.15 !important;
+  white-space: nowrap !important;
+}
+.brand-pill .brand-name {
+  font-weight: 700 !important;
+  font-size: 0.95rem !important;
+  color: #ffffff !important;
+}
+.brand-pill .brand-sub {
+  font-weight: 500 !important;
+  font-size: 0.68rem !important;
+  color: #f4faf7 !important;
+}
 #who-line, #who-line p, #who-line span {
   margin: 0 !important;
   color: #1c1c1c !important;
   font-weight: 600 !important;
-  font-size: 0.98rem !important;
+  font-size: 0.95rem !important;
   text-align: right !important;
   background: transparent !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
 }
-#who-line { flex: 1 1 auto !important; min-width: 0 !important; padding: 0 !important; border: none !important; }
-#start-over { flex: 0 0 auto !important; width: auto !important; max-width: 168px !important; }
 #harbor-chat {
   flex: 1 1 auto !important;
+  min-height: 0 !important;
   height: auto !important;
   max-height: 100% !important;
-  min-height: 0 !important;
   overflow: hidden !important;
   background: transparent !important;
   border: none !important;
@@ -167,171 +146,207 @@ html, body, gradio-app {
   overflow-x: hidden !important;
   overflow-y: auto !important;
 }
-#harbor-chat .label-wrap, #harbor-chat label { display: none !important; }
+#harbor-chat .label-wrap, #harbor-chat label,
+#harbor-chat > div > button, #harbor-chat .icon-button,
+#harbor-chat button[aria-label="Clear"] {
+  display: none !important;
+}
 #harbor-chat .prose, #harbor-chat .prose *, #harbor-chat .md, #harbor-chat .md *,
-#harbor-chat .message, #harbor-chat .message p, #harbor-chat .message span, #harbor-chat .message li,
-#harbor-chat button.message, #harbor-chat [class*="message"] {
+#harbor-chat .message, #harbor-chat .message p, #harbor-chat .message span, #harbor-chat .message li {
   color: #1c1c1c !important;
   overflow-wrap: anywhere !important;
   word-break: break-word !important;
   font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
   line-height: 1.45 !important;
-  background: transparent !important;
 }
-#harbor-chat .message, #harbor-chat .bubble, #harbor-chat [class*="bubble"],
-#harbor-chat [class*="message"] {
+#harbor-chat .message, #harbor-chat [class*="message"] {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
+}
+#harbor-chat details {
+  margin: 6px 0 !important;
+  border: 1px solid #e7e7e7 !important;
+  border-radius: 12px !important;
+  background: #f7f7f5 !important;
+  overflow: hidden !important;
+}
+#harbor-chat summary {
+  cursor: pointer !important;
+  font-weight: 700 !important;
+  padding: 10px 14px !important;
+  list-style: none !important;
+}
+#harbor-chat summary::-webkit-details-marker { display: none !important; }
+#harbor-chat summary::marker { content: "" !important; }
+#harbor-chat summary::before {
+  content: "▸  " !important;
+  color: #385750 !important;
+}
+#harbor-chat details[open] summary::before { content: "▾  " !important; }
+#harbor-chat details > div {
+  padding: 0 14px 12px !important;
+  font-size: 0.92rem !important;
+}
+#harbor-chat details a {
+  color: #385750 !important;
+  text-decoration: underline !important;
+}
+#dock {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100% !important;
+  flex: 0 0 auto !important;
+  margin: 0 !important;
+  padding: 8px !important;
+  box-sizing: border-box !important;
+  border-radius: 28px !important;
+  border: 1px solid #e7e7e7 !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(16px) !important;
+  box-shadow: 0 8px 24px rgba(20, 20, 20, 0.06) !important;
+  z-index: 5;
+}
+#dock > div:nth-child(2), #composer {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  width: auto !important;
 }
 #composer, #composer .wrap, #composer .input-container {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
   padding: 0 !important;
+  margin: 0 !important;
 }
 #composer textarea, #composer input {
   color: #1c1c1c !important;
-  background: #ffffff !important;
-  border: 1px solid #e2e2e2 !important;
-  border-radius: 12px !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
   font-family: "Nunito Sans", "Segoe UI", sans-serif !important;
   font-size: 1rem !important;
-  min-height: 48px !important;
-  box-shadow: none !important;
+  min-height: 44px !important;
+  padding: 8px 6px !important;
 }
-button#start-over, button#enter-btn, button#back-btn,
-#start-over button, #enter-btn button, #back-btn button {
+button#start-over, button#back-btn, button#enter-btn,
+#start-over button, #back-btn button, #enter-btn button {
   display: inline-flex !important;
   visibility: visible !important;
-  opacity: 1 !important;
+  align-items: center !important;
+  justify-content: center !important;
   background: #385750 !important;
   color: #ffffff !important;
   border: none !important;
-  border-radius: 12px !important;
   font-weight: 700 !important;
-  font-size: 1rem !important;
-  min-height: 48px !important;
   box-shadow: none !important;
 }
-#start-over button { padding: 0 22px !important; min-width: 132px !important; }
+#start-over button, button#start-over {
+  height: 52px !important;
+  min-height: 52px !important;
+  border-radius: 999px !important;
+  padding: 0 16px !important;
+  font-size: 0.95rem !important;
+  box-sizing: border-box !important;
+}
+#back-btn button, button#back-btn,
+#enter-btn button, button#enter-btn {
+  width: 44px !important;
+  height: 44px !important;
+  min-width: 44px !important;
+  min-height: 44px !important;
+  max-width: 44px !important;
+  border-radius: 999px !important;
+  padding: 0 !important;
+  font-size: 1.15rem !important;
+  line-height: 1 !important;
+  box-sizing: border-box !important;
+}
 footer { display: none !important; }
 #session-hold, #session-hold * { display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }
 #fn-pop {
   position: fixed;
-  top: 168px;
-  left: calc(50% + 476px);
-  right: auto;
+  top: 84px;
+  right: 12px;
   z-index: 70;
-  width: min(220px, calc(50vw - 490px));
-  max-height: 180px;
+  width: 168px;
+  max-height: 160px;
   overflow: hidden;
   display: none;
   box-sizing: border-box;
-  background: transparent;
+  background: rgba(255, 255, 255, 0.72);
   color: #1c1c1c;
-  border: 1px solid rgba(56, 87, 80, 0.28);
-  border-radius: 12px;
-  box-shadow: none;
+  border: 1px solid rgba(56, 87, 80, 0.22);
+  border-radius: 16px;
   padding: 8px 10px 10px;
   font-family: "Nunito Sans", "Segoe UI", sans-serif;
+  backdrop-filter: blur(12px);
 }
 #fn-pop.on { display: block; }
 #fn-pop.compact {
   top: auto;
-  left: auto;
   right: 8px;
-  bottom: 12px;
-  width: 128px;
-  max-height: 96px;
+  bottom: 84px;
+  width: 120px;
+  max-height: 88px;
   padding: 4px 6px 6px;
 }
 #fn-pop .fn-title {
   margin: 0;
   color: #385750;
-  font-size: 0.78rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 #fn-pop ol {
   margin: 6px 0 0;
-  padding-left: 18px;
+  padding-left: 16px;
   color: #1c1c1c;
-  font-size: 0.8rem;
-  line-height: 1.35;
+  font-size: 0.78rem;
+  line-height: 1.3;
 }
-#fn-pop.compact .fn-title { font-size: 0.66rem; }
-#fn-pop.compact ol { margin-top: 3px; padding-left: 14px; font-size: 0.66rem; line-height: 1.25; }
 @media (max-width: 720px) {
-  .gradio-container { width: calc(100% - 16px) !important; max-width: 100% !important; padding-top: 8px !important; gap: 6px !important; }
-  .pine-banner { border-radius: 12px !important; padding: 10px 12px 9px !important; }
-  .pine-banner h1 { font-size: 1.05rem !important; }
-  .pine-banner .sub { font-size: 0.78rem !important; }
-  #banner-slot, #banner-slot > .html-container, #banner-slot .prose { min-height: 64px !important; }
-  #top-bar { min-height: 40px !important; gap: 8px !important; }
-  #who-line, #who-line p, #who-line span { font-size: 0.75rem !important; }
-  button#start-over, button#enter-btn, button#back-btn,
-  #start-over button, #enter-btn button, #back-btn button {
-    min-height: 40px !important;
-    font-size: 0.86rem !important;
-    border-radius: 10px !important;
+  .gradio-container { width: calc(100% - 12px) !important; padding-top: 6px !important; gap: 6px !important; }
+  #top-bar { min-height: 48px !important; padding: 6px 10px 6px 6px !important; }
+  .brand-pill { height: 46px !important; min-height: 46px !important; padding: 4px 12px !important; }
+  .brand-pill .brand-name { font-size: 0.78rem !important; }
+  .brand-pill .brand-sub { font-size: 0.58rem !important; }
+  #who-line, #who-line p { font-size: 0.75rem !important; }
+  #start-over button, button#start-over { height: 46px !important; min-height: 46px !important; font-size: 0.78rem !important; padding: 0 12px !important; }
+  #back-btn button, button#back-btn, #enter-btn button, button#enter-btn {
+    width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; max-width: 40px !important;
   }
-  #start-over button { min-width: 96px !important; padding: 0 12px !important; }
-  #composer textarea, #composer input { font-size: 16px !important; min-height: 42px !important; }
+  #composer textarea, #composer input { font-size: 16px !important; }
 }
 """
 
 PIN_JS = """
 (() => {
-  const old = document.getElementById("hp-fixed-banner");
-  if (old) old.remove();
   let fitting = false;
-  const keepBanner = () => {
-    const slot = document.querySelector("#banner-slot");
-    if (!slot) return 0;
-    slot.style.setProperty("display", "block", "important");
-    slot.style.setProperty("visibility", "visible", "important");
-    slot.style.setProperty("opacity", "1", "important");
-    slot.style.setProperty("height", "auto", "important");
-    slot.style.setProperty("min-height", window.innerWidth < 720 ? "64px" : "86px", "important");
-    slot.style.setProperty("max-height", "none", "important");
-    slot.style.setProperty("flex", "0 0 auto", "important");
-    slot.style.setProperty("overflow", "visible", "important");
-    return slot.offsetHeight || (window.innerWidth < 720 ? 64 : 86);
-  };
   const fit = () => {
     if (fitting) return;
     fitting = true;
     try {
-      keepBanner();
-      const bar = document.querySelector("#top-bar");
       const dock = document.querySelector("#dock");
       const chat = document.querySelector("#harbor-chat");
       const pop = document.querySelector("#fn-pop");
       const view = window.visualViewport;
       const vh = Math.floor((view && view.height) || window.innerHeight || 640);
-      if (bar) {
-        bar.style.setProperty("flex", "0 0 auto", "important");
-        bar.style.setProperty("height", "auto", "important");
-      }
-      if (dock) {
-        dock.style.setProperty("flex", "0 0 auto", "important");
-        dock.style.setProperty("height", "auto", "important");
-      }
-      const dockH = Math.max((dock && dock.scrollHeight) || 0, 118);
-      const top = chat ? Math.ceil(chat.getBoundingClientRect().top) : 200;
-      const h = Math.max(120, vh - top - dockH - 18);
-      document.documentElement.style.setProperty("--chat-h", h + "px");
-      document.documentElement.style.setProperty("--dock-h", dockH + "px");
+      const dockH = Math.max((dock && dock.offsetHeight) || 0, 64);
+      const top = chat ? Math.ceil(chat.getBoundingClientRect().top) : 80;
+      const h = Math.max(120, vh - top - dockH - 16);
       if (chat) {
         chat.style.setProperty("height", h + "px", "important");
         chat.style.setProperty("max-height", h + "px", "important");
         chat.style.setProperty("min-height", "0", "important");
-        chat.style.setProperty("flex", "0 0 auto", "important");
         chat.style.setProperty("overflow", "hidden", "important");
       }
-      if (pop) pop.classList.toggle("compact", window.innerWidth < 1180);
+      if (pop) pop.classList.toggle("compact", window.innerWidth < 900);
     } finally {
       fitting = false;
     }
@@ -347,6 +362,15 @@ PIN_JS = """
     if (!box) return;
     box.scrollTop = box.scrollHeight;
   };
+  const paintCity = () => {
+    const line = document.querySelector("#who-line");
+    if (!line || (line.textContent || "").trim()) return;
+    fetch("https://ipwho.is/").then((response) => response.json()).then((data) => {
+      if (!data || !data.city || (line.textContent || "").trim()) return;
+      const target = line.querySelector("p") || line;
+      target.textContent = data.city;
+    }).catch(() => {});
+  };
   let seen = -1;
   const watch = new MutationObserver(() => {
     const root = document.querySelector("#harbor-chat");
@@ -355,10 +379,10 @@ PIN_JS = """
     seen = count;
     pin();
     setTimeout(pin, 60);
-    setTimeout(pin, 240);
   });
   const start = () => {
     fit();
+    paintCity();
     const root = document.querySelector("#harbor-chat");
     if (root) watch.observe(root, { childList: true, subtree: true });
     else watch.observe(document.body, { childList: true, subtree: true });
@@ -370,6 +394,7 @@ PIN_JS = """
   else document.addEventListener("DOMContentLoaded", start);
 })();
 """
+
 
 REPLAY = "please prompt me previous prompt"
 STEP_URL = "/gradio_api/nightdesk/steps/"
@@ -445,9 +470,59 @@ def _who(state: dict | None) -> str:
         bits.append(_pretty(f"{state['first']} {state['last']}"))
     if state.get("apartment"):
         bits.append(f"Apt {state['apartment']}")
-    if state.get("city") and state.get("state"):
+    visitor = str(state.get("visitor_city") or "").strip()
+    if visitor:
+        bits.append(visitor)
+    elif state.get("city") and state.get("state"):
         bits.append(f"{state['city']}, {state['state']}")
-    return " · ".join(bits) if bits else "Type in the box below."
+    else:
+        bits.append("Everett")
+    return " · ".join(bits)
+
+
+def _note_visit(state: dict, request) -> None:
+    if state.get("visit_logged"):
+        return
+    from nightdesk.visits import record_visit
+
+    city = record_visit(str(state.get("session_id") or ""), request)
+    state["visit_logged"] = True
+    if city:
+        state["visitor_city"] = city
+
+
+def _arm(state: dict, request=None) -> None:
+    """Start the city lookup and the explore search without waiting for either."""
+    from nightdesk.city_explore import begin, focus
+    from nightdesk.visits import FALLBACK_CITY, display_city_for, start_display_lookup
+
+    sid = str(state.get("session_id") or "")
+    begin(sid)
+    if request is not None and not state.get("display_started"):
+        state["display_started"] = True
+        shown = start_display_lookup(sid, request)
+        if not str(state.get("visitor_city") or "").strip():
+            state["visitor_city"] = shown or FALLBACK_CITY
+    found = display_city_for(sid)
+    if found and found != FALLBACK_CITY:
+        state["visitor_city"] = found
+    elif not str(state.get("visitor_city") or "").strip():
+        state["visitor_city"] = found or FALLBACK_CITY
+    picked = focus(sid)
+    if picked:
+        state["explore_city"] = picked[0]
+        state["explore_country"] = picked[1]
+
+
+def _take_brief(history, state: dict):
+    from nightdesk.city_explore import take_ready
+
+    brief = take_ready(str(state.get("session_id") or ""))
+    if not brief:
+        return list(history or [])
+    history = list(history or [])
+    history.append({"role": "assistant", "content": brief})
+    return history
 
 
 def _ensure_session(state: dict | None) -> dict:
@@ -507,39 +582,129 @@ def _forget(state: dict | None) -> None:
         return
 
 
+def cleared(state: dict | None):
+    """Drop this chat's memory and session. A locked admin stays locked."""
+    _forget(state)
+    locked = bool((state or {}).get("admin_locked"))
+    blank = fresh_state()
+    blank["session_id"] = uuid.uuid4().hex
+    if locked:
+        blank["admin_locked"] = True
+        blank["admin_gate"] = "locked"
+        blank["admin_fails"] = 3
+    blank["visitor_city"] = "Everett"
+    opened = _opening()
+    trail = [_snap(opened, blank)]
+    blank["undo_at"] = 0
+    from nightdesk.city_explore import begin
+
+    begin(blank["session_id"])
+    return opened, blank, _who(blank), "", trail, _session_html(blank)
+
+
+def _assistant_prompt(history: list) -> str:
+    for item in reversed(history or []):
+        if _role(item) == "assistant" and _text_of(item):
+            return _text_of(item)
+    return ""
+
+
+def step_back(history, state, trail):
+    """Show the agent prompt from one step earlier.
+
+    trail is a stack of snapshots. undo_at is the index of the current step.
+    Each back moves one index toward the start and does not drop the stack,
+    so the next back can go one step further.
+    """
+    history = list(history or [])
+    state = _ensure_session(state)
+    trail = list(trail or [])
+    if not trail:
+        history.append({"role": "user", "content": "back"})
+        history.append({"role": "assistant", "content": "There is no earlier prompt."})
+        return history, state, _who(state), trail
+    cursor = state.get("undo_at")
+    if not isinstance(cursor, int) or not 0 <= cursor < len(trail):
+        cursor = len(trail) - 1
+    if cursor <= 0:
+        history.append({"role": "user", "content": "back"})
+        history.append({"role": "assistant", "content": "There is no earlier prompt."})
+        state["undo_at"] = 0
+        return history, state, _who(state), trail
+    cursor -= 1
+    snap = trail[cursor] if isinstance(trail[cursor], dict) else {}
+    saved = dict(snap.get("state") or fresh_state())
+    saved["shortlist"] = list(saved.get("shortlist") or [])
+    saved["session_id"] = state.get("session_id") or saved.get("session_id") or uuid.uuid4().hex
+    saved["undo_at"] = cursor
+    prompt = _assistant_prompt(snap.get("history") or []) or "There is no earlier prompt."
+    history.append({"role": "user", "content": "back"})
+    history.append({"role": "assistant", "content": prompt})
+    return history, saved, _who(saved), trail
+
+
+def _remember(history, state, trail):
+    """Push the latest step onto the prompt stack. A back, then a new message, drops the undone tail."""
+    trail = list(trail or [])
+    state = dict(state or fresh_state())
+    state["shortlist"] = list(state.get("shortlist") or [])
+    cursor = state.get("undo_at")
+    if isinstance(cursor, int) and 0 <= cursor < len(trail) - 1:
+        trail = trail[: cursor + 1]
+    state["undo_at"] = len(trail)
+    trail.append(_snap(history, state))
+    return state, trail
+
+
 def build_page(agent=None):
     del agent
 
-    def respond(message, history, state, trail):
+    def respond(message, history, state, trail, request: gr.Request):
         message = " ".join((message or "").split())
         history = list(history or [])
         state = _ensure_session(state)
+        _note_visit(state, request)
+        _arm(state, request)
+        history = _take_brief(history, state)
         trail = list(trail or [])
-        if message.lower() in {"start over", "startover", "reset"}:
-            _forget(state)
-            blank = _ensure_session(fresh_state())
-            opened = _opening()
-            return opened, blank, _who(blank), "", [_snap(opened, blank)], _session_html(blank)
+        if message.lower() in {"start over", "startover", "reset", "exit"}:
+            return cleared(state)
+        if message.lower() == "back":
+            history, state, who_line, trail = step_back(history, state, trail)
+            return history, state, who_line, "", trail, _session_html(state)
         if not message:
             return history, state, _who(state), "", trail, _session_html(state)
         history.append({"role": "user", "content": message})
         answer, state, _steps = turn(message, state, history)
+        if state.pop("reset_chat", None):
+            return cleared(state)
+        if state.pop("hide_user_text", None):
+            history[-1]["content"] = "password"
         history.append({"role": "assistant", "content": answer})
         if state.pop("trim_chat", None):
             history = [{"role": "assistant", "content": answer}]
             trail = []
-        trail.append(_snap(history, state))
+        state, trail = _remember(history, state, trail)
         return history, state, _who(state), "", trail, _session_html(state)
 
     def reset(state):
-        _forget(state)
-        blank = _ensure_session(fresh_state())
-        opened = _opening()
-        return opened, blank, _who(blank), "", [_snap(opened, blank)], _session_html(blank)
+        return cleared(state)
 
-    def boot(state):
+    def boot(state, request: gr.Request):
         state = _ensure_session(state)
-        return state, _session_html(state)
+        _note_visit(state, request)
+        _arm(state, request)
+        return state, _session_html(state), _who(state)
+
+    def poll(history, state):
+        history = list(history or [])
+        state = dict(state or fresh_state())
+        if not state.get("session_id"):
+            return history, state, _who(state)
+        state = _ensure_session(state)
+        _arm(state, None)
+        history = _take_brief(history, state)
+        return history, state, _who(state)
 
     def back_two(history, state, trail):
         history = list(history or [])
@@ -558,23 +723,16 @@ def build_page(agent=None):
         return history, saved, _who(saved), trail
 
     opened = _opening()
-    banner = """
-            <div class="pine-banner">
-              <h1>Harbor and Pine</h1>
-              <p class="sub">Apartment/Rental Search and Maintenance Support Agent</p>
-            </div>
-            """
     with gr.Blocks(title="Harbor and Pine", fill_height=True) as page:
-        gr.HTML(
-            banner,
-            elem_id="banner-slot",
-            padding=False,
-            container=False,
-            min_height=86,
-        )
         with gr.Row(elem_id="top-bar"):
-            start_over = gr.Button("Start Over", elem_id="start-over", scale=0, min_width=140)
-            who = gr.Markdown("Type in the box below.", elem_id="who-line")
+            gr.HTML(
+                '<span class="brand-pill"><span class="brand-name">Harbor and Pine</span><span class="brand-sub">Apartment Maintenance/Search Agent</span></span>',
+                elem_id="brand-slot",
+                padding=False,
+                container=False,
+            )
+            start_over = gr.Button("Start over", elem_id="start-over", scale=0, min_width=120)
+            who = gr.Markdown("", elem_id="who-line")
         chatbot = gr.Chatbot(
             value=opened,
             height=None,
@@ -588,7 +746,8 @@ def build_page(agent=None):
             layout="bubble",
             scale=1,
         )
-        with gr.Column(elem_id="dock", scale=0):
+        with gr.Row(elem_id="dock"):
+            back = gr.Button("←", elem_id="back-btn", scale=0, min_width=44)
             message = gr.Textbox(
                 show_label=False,
                 placeholder="Write a message",
@@ -600,9 +759,7 @@ def build_page(agent=None):
                 stop_btn=False,
                 container=False,
             )
-            with gr.Row(elem_id="action-row"):
-                enter = gr.Button("Enter", elem_id="enter-btn", scale=5, min_width=0)
-                back = gr.Button("Back 2-Step", elem_id="back-btn", scale=6, min_width=0)
+            enter = gr.Button("↑", elem_id="enter-btn", scale=0, min_width=44)
         gate = gr.State(fresh_state())
         trail = gr.State([_snap(opened, fresh_state())])
         session_hold = gr.HTML("", elem_id="session-hold")
@@ -612,7 +769,8 @@ def build_page(agent=None):
         back.click(back_two, [chatbot, gate, trail], [chatbot, gate, who, trail])
         start_over.click(reset, [gate], outputs)
         chatbot.clear(reset, [gate], outputs)
-        page.load(boot, [gate], [gate, session_hold])
+        page.load(boot, [gate], [gate, session_hold, who])
+        gr.Timer(2).tick(poll, [chatbot, gate], [chatbot, gate, who])
     return page
 
 

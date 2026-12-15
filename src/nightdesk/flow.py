@@ -14,11 +14,11 @@ from zoneinfo import ZoneInfo
 from nightdesk.area import area_brief, locate, parse_place, portals
 from nightdesk.db import connect, insert_tenant, lease_state, lookup_identity, tenant_profile, ticket_detail, tickets_for, update_contact
 from nightdesk.emailer import send_saved, stage_email
-from nightdesk.guardrails import REFUSAL, is_biased, is_maintenance, is_off_topic, is_place, looks_like_phone
+from nightdesk.guardrails import REFUSAL, is_biased, is_explore, is_maintenance, is_off_topic, is_place, looks_like_phone
 from nightdesk.guides import guide_section
 from nightdesk.housekeeping import sweep
 from nightdesk.live_tools import everett_temperature
-from nightdesk.llm import ask, ask_pair
+from nightdesk.llm import ask, ask_pair, show_model_exchange, unwrap_model_text
 from nightdesk.llm_stats import report as llm_report
 from nightdesk.llm_stats import tick as llm_tick
 from nightdesk.managers import ShopQuery, plan_tools
@@ -51,6 +51,7 @@ def _watch(fn, label: str | None = None):
         emit(name)
         return fn(*args, **kwargs)
 
+    wrapped._impl = fn
     return wrapped
 
 
@@ -99,6 +100,7 @@ NAME_RE = re.compile(r"[A-Za-z][A-Za-z' -]{1,39}")
 RESERVED = {
     "yes", "no", "shop", "register", "extend", "maintenance", "checkout", "cart",
     "stop", "water", "email", "phone", "what", "write", "draft", "who", "why", "how",
+    "admin", "exit", "back", "show", "delete", "update", "create",
 }
 
 GREETING = (
@@ -185,6 +187,9 @@ def fresh_state() -> dict:
         "pending_ticket": None,
         "pending_summary": "",
         "pending_next": "",
+        "admin_gate": "",
+        "admin_fails": 0,
+        "undo_at": 0,
     }
 
 
@@ -255,8 +260,8 @@ def _clean_model_text(reply: str | None) -> str:
 
 
 def _five_lines(reply: str | None) -> str:
-    text = (reply or "").strip()
-    if not text or any(mark in text.lower() for mark in ("as an ai", "todo", "lorem")):
+    text = unwrap_model_text(reply or "")
+    if not text:
         return ""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     numbered = [line for line in lines if line[:1].isdigit()]
@@ -266,14 +271,37 @@ def _five_lines(reply: str | None) -> str:
 def _model_line(state: dict) -> str:
     client = str(state.pop("llm_client", "") or "").strip()
     model = str(state.pop("llm_model", "") or "").strip()
+    seconds = state.pop("llm_seconds", None)
     lines = []
     if client:
         lines.append(f"llm: {client}")
+        label = _provider_label(client)
+        if label:
+            lines.append(f"provider: {label}")
     if model:
         lines.append(f"model: {model}")
+    if isinstance(seconds, (int, float)):
+        lines.append(f"seconds: {float(seconds):.2f}")
     if not lines:
         return ""
     return "\n" + "\n".join(lines)
+
+
+def _provider_label(client: str) -> str:
+    names = {
+        "google_client": "Google",
+        "nvidia_client": "NVIDIA",
+        "openrouter_client": "OpenRouter",
+        "openai_client": "OpenAI",
+        "grok_client": "Grok",
+        "anthropic_client": "Anthropic",
+    }
+    parts = []
+    for token in client.split(" and "):
+        token = token.strip()
+        if token:
+            parts.append(names.get(token, token))
+    return ", ".join(parts)
 
 
 def _finish(answer: str, state: dict, steps: list[str], user_text: str):
@@ -352,6 +380,9 @@ def _dispatch(text: str, state: dict):
     if is_biased(user_text):
         steps.append("Blocked a biased request.")
         return _finish("I will not filter homes or residents that way. " + _prompt(state), state, steps, user_text)
+    admin = _admin(user_text, state, steps)
+    if admin is not None:
+        return admin
     routed = _command(user_text, state, steps)
     if routed is not None:
         return routed
@@ -448,11 +479,16 @@ def _places(text: str, state: dict, steps: list[str]):
     return _finish(body, state, steps, text)
 
 
-def _remember_model(state: dict, steps: list[str], client: str, model: str) -> None:
+def _remember_model(state: dict, steps: list[str], client: str, model: str, caller) -> None:
+    import nightdesk.llm as llm_mod
+
     if client:
         state["llm_client"] = client
     if model:
         state["llm_model"] = model
+    impl = getattr(caller, "_impl", caller)
+    if impl is llm_mod.ask or impl is llm_mod.ask_pair:
+        state["llm_seconds"] = llm_mod.last_seconds()
     if client or model:
         steps.append(f"Called {client} {model}".strip())
 
@@ -463,15 +499,17 @@ def _category_note(kind: str, state: dict, steps: list[str]) -> str:
     numbered = "\n".join(f"{index}. {item}" for index, item in enumerate(issues, 1))
     found = serper_links(f"apartment {kind} safety official help")
     reply = ""
+    packet = f"Category: {kind}\nIssues:\n{numbered}\nAllowed link:\n{link}"
+    sent = (
+        "Write exactly 5 lines. Line N is one safe resolution the resident can try for issue N. "
+        "Do not invent a phone number, a price, or a link. Do not add a sixth line.\n"
+        + packet
+    )
     if os.getenv("NIGHTDESK_SKIP_LIVE") != "1":
         reply, client, model = ask_pair(
             "maintenance",
-            (
-                "You are given exactly 5 apartment maintenance issues. "
-                "Write exactly 5 lines. Line N is one safe resolution the resident can try for issue N. "
-                "Do not invent a phone number, a price, or a link. Do not add a sixth line."
-            ),
-            f"Category: {kind}\nIssues:\n{numbered}\nAllowed link:\n{link}",
+            "Follow the resident message exactly.",
+            sent,
             merge_instructions=(
                 "Merge the two drafts into exactly 5 lines. "
                 "Line N is the safer resolution for issue N. "
@@ -479,20 +517,76 @@ def _category_note(kind: str, state: dict, steps: list[str]) -> str:
             ),
             max_tokens=360,
         )
-        _remember_model(state, steps, client, model)
+        _remember_model(state, steps, client, model, ask_pair)
     lines = []
-    kept = _five_lines(reply)
-    if kept:
+    shown = unwrap_model_text(reply or "")
+    if shown:
         lines.append("One resolution for each issue:")
-        lines.append(kept)
+        lines.append(show_model_exchange(sent, shown, "Maintenance resolutions"))
     if link:
         lines.append(f"Help page: {link}")
     lines.extend(url for url in found if url)
     return "\n".join(line for line in lines if line)
 
 
+def _admin(text: str, state: dict, steps: list[str]):
+    from nightdesk.admin import route
+
+    answer = route(text, state)
+    if answer is None:
+        return None
+    secret = bool(state.pop("_admin_secret", None))
+    steps.append("Ran an admin command.")
+    if secret:
+        state["skip_log"] = True
+    result = _finish(answer, state, steps, text)
+    state["skip_log"] = False
+    return result
+
+
+def _maybe_explore(text: str, state: dict, steps: list[str]):
+    """Lock restaurant, culture, and place questions to the session city.
+
+    Apartment search is untouched. With no session city, the old place lookup stays.
+    """
+    if is_maintenance(text):
+        return None
+    if not is_explore(text) and not is_place(text):
+        return None
+    from nightdesk.city_explore import explore_reply, focus, other_city
+
+    picked = focus(str(state.get("session_id") or ""))
+    if not picked:
+        city = str(state.get("explore_city") or "").strip()
+        country = str(state.get("explore_country") or "").strip()
+        if not city or not country:
+            return None
+        picked = (city, country)
+    city, country = picked
+    other = other_city(text, city)
+    if other:
+        steps.append("Blocked a different explore city.")
+        return _finish(
+            f"This chat can explore {city}, {country} only. I will not look up {other[0]}, {other[1]}.",
+            state,
+            steps,
+            text,
+        )
+    steps.append(f"Answered about {city}, {country} only.")
+    body, meta = explore_reply(text, str(state.get("session_id") or ""), city, country)
+    if meta.get("client"):
+        state["llm_client"] = meta["client"]
+        state["llm_model"] = meta.get("model") or ""
+    if meta.get("live"):
+        state["llm_seconds"] = float(meta.get("seconds") or 0)
+    return _finish(body, state, steps, text)
+
+
 def _command(text: str, state: dict, steps: list[str]):
     word = text.lower()
+    explored = _maybe_explore(text, state, steps)
+    if explored is not None:
+        return explored
     if is_place(text) and not is_maintenance(text):
         short_name = state["phase"] in {"first_name", "last_name"} and len(text.split()) < 3 and "?" not in text
         if not short_name:
@@ -1066,25 +1160,23 @@ def _shop_radius(text: str, state: dict, steps: list[str]):
 def _shop_sentence(state: dict, steps: list[str], query: ShopQuery, rows: list[dict]) -> str:
     if os.getenv("NIGHTDESK_SKIP_LIVE") == "1":
         return ""
-    summary = "\n".join(
-        f"{row['code']} | {row.get('building') or ''} | ${row.get('rent')} | {row.get('city')}, {row.get('state')}"
-        for row in rows[:8]
-    ) or "none"
+    from nightdesk.shop_search import listing_table, prepare_shop
+
+    del rows
+    system, task, listings = prepare_shop(query)
     reply, client, model = ask(
         "shop",
-        (
-            "Write one short sentence about this finished home search. "
-            "Use only the homes listed. Do not invent a rent, a unit, an address, or a link. "
-            "If the list says none, say no home matched."
-        ),
-        f"{query.city}, {query.state}. Radius {query.radius_miles} miles.\n{summary}",
-        max_tokens=120,
+        system,
+        task,
+        max_tokens=2200,
     )
-    _remember_model(state, steps, client, model)
-    sentence = " ".join((reply or "").split())
-    if not sentence or any(mark in sentence.lower() for mark in ("as an ai", "todo", "lorem", "i cannot", "i can't")):
-        return ""
-    return sentence[:400]
+    _remember_model(state, steps, client, model, ask)
+    sentence = unwrap_model_text(reply or "")
+    parts = [show_model_exchange(task, sentence, "Apartment search")]
+    table = listing_table(listings)
+    if table:
+        parts.append(table)
+    return "\n".join(parts)
 
 
 def _run_search(state: dict, steps: list[str], text: str):
@@ -1113,10 +1205,15 @@ def _run_search(state: dict, steps: list[str], text: str):
     steps.append(f"Ranked {len(rows)} homes inside {query.radius_miles} miles.")
     sentence = _shop_sentence(state, steps, query, rows)
     if not rows:
-        message = f"No home is inside {query.radius_miles} miles of {query.city}. The pin is {how}. Reply wider."
+        message = (
+            f"Market search for rentals inside {query.radius_miles} miles of {query.city}, {query.state}. "
+            f"The distance pin is {how}."
+        )
+        lines = [message, "The same market is also listed on these portals:"]
+        lines.extend(f"{title}: {url}" for title, url in portals(query.city, query.state))
         if sentence:
-            message += "\n" + sentence
-        return _finish(message, state, steps, text)
+            lines.append(sentence)
+        return _finish("\n".join(lines), state, steps, text)
     rural = any(row["rural"] for row in rows[:3])
     lines = [
         f"I found {len(rows)} Harbor and Pine homes inside {query.radius_miles} miles of {query.city}, {query.state}.",

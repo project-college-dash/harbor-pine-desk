@@ -34,6 +34,13 @@ _PLACE = re.compile(
     r"grocer(?:y|ies)|supermarkets?|pharmac(?:y|ies)|parks?|places to eat)\b",
     re.I,
 )
+_EXPLORE = re.compile(
+    r"\b(restaurants?|cafes?|coffee|reviews?|culture|cultural|festivals?|"
+    r"food|foods|recipes?|ingredients?|wear|wearing|clothes|clothing|"
+    r"languages?|traditional|cuisine|sightseeing|attractions?|"
+    r"points of interest|\bpoi\b|things to do|explore)\b",
+    re.I,
+)
 _NAME = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,40}$")
 _APARTMENT = re.compile(r"^[A-Za-z]?\d{1,4}[A-Za-z]?$")
 _NOT_A_NAME = {
@@ -97,6 +104,10 @@ def message_text(value: object) -> str:
 
 def is_place(text: str) -> bool:
     return _PLACE.search(" ".join((text or "").split())) is not None
+
+
+def is_explore(text: str) -> bool:
+    return _EXPLORE.search(" ".join((text or "").split())) is not None
 
 
 def is_off_topic(text: str) -> bool:

@@ -71,7 +71,7 @@ def build_sales_manager():
 
     @function_tool
     def search_homes_tool(city: str, state: str, bedrooms: int, max_rent: int, must: str, radius_miles: int) -> str:
-        """Required. Search Harbor and Pine homes. Do not invent a rent or a unit code."""
+        """Required before a rent is named. Search saved homes, then the live market packet. Do not invent a rent, a unit, or a listing URL."""
         lat, lon, how = locate(city, state)
         rows, note = search_homes(
             origin_lat=lat,
@@ -82,7 +82,15 @@ def build_sales_manager():
             radius=radius_miles,
         )
         lines = [f"Pin: {how}", note] + [line_for(row, index) for index, row in enumerate(rows, 1)]
-        return "\n".join(line for line in lines if line)[:4000]
+        from nightdesk.shop_search import prepare_shop
+
+        _system, _task, listings = prepare_shop(
+            ShopQuery(city, state, int(bedrooms), int(max_rent), must or "none", int(radius_miles))
+        )
+        if listings:
+            lines.append("Retrieved rental listing URLs:")
+            lines.extend(item.url for item in listings[:30])
+        return "\n".join(line for line in lines if line)[:8000]
 
     @function_tool
     def area_brief_tool(city: str, state: str) -> str:
@@ -92,10 +100,16 @@ def build_sales_manager():
         links = "\n".join(f"{title}: {url}" for title, url in portals(city, state))
         return (text + "\n" + links)[:4000]
 
+    from nightdesk.shop_search import shop_system
+
     agent = Agent(
         name="Sales manager",
         model=os.getenv("OPENAI_MODEL", "gpt-5.4-nano"),
-        instructions=INSTRUCTIONS + " For a home search, search_homes is required. You may also call area_brief.",
+        instructions=(
+            shop_system()
+            + " search_homes is required before you name a Harbor and Pine rent, unit, or building. "
+            "Use only listing URLs the tools retrieved. Do not invent a rent or a URL."
+        ),
         tools=[search_homes_tool, area_brief_tool],
     )
     return agent

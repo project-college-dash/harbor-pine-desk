@@ -13,6 +13,7 @@ COMMANDS = {
     "extend", "phone", "cart", "checkout", "help", "commands", "list", "saved",
     "water", "electrical", "electric", "gas", "lock", "lockout", "appliances",
     "maintenance", "register", "email", "tickets", "ticket",
+    "admin", "exit", "back", "show", "delete", "update", "create",
 }
 BLOCK = {
     "a", "an", "the", "and", "or", "of", "to", "for", "from", "with", "about",
