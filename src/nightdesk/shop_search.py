@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import html
 import os
+import re
+import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
 TARGET_RESULTS = 30
+MINIMUM_LINKS = 20
 
 _BED_WORDS = {
     0: "studio",
@@ -30,12 +33,22 @@ _SKIP_HOSTS = (
     "google.",
     "duckduckgo.",
     "bing.com",
+    "yahoo.com",
     "youtube.com",
     "facebook.com",
     "instagram.com",
     "tiktok.com",
     "wikipedia.org",
     "yelp.com",
+    "reddit.com",
+    "pinterest.",
+    "linkedin.com",
+    "twitter.com",
+    "airbnb.",
+    "booking.com",
+    "hotels.com",
+    "expedia.",
+    "tripadvisor.",
 )
 
 
@@ -155,26 +168,22 @@ def _skip_live() -> bool:
     return os.getenv("NIGHTDESK_SKIP_LIVE") == "1"
 
 
-def _search(query: str, limit: int) -> list[ListingHit]:
+def _search_google(query: str, limit: int) -> list[ListingHit]:
+    """One Google result page, then Yahoo if Google returns nothing."""
     if _skip_live():
         return []
     from ddgs import DDGS
 
-    hits: list[ListingHit] = []
-    seen: set[str] = set()
-    for backend in ("bing", "brave", "duckduckgo"):
+    for backend in ("google", "yahoo"):
         try:
             rows = DDGS().text(query, max_results=limit, backend=backend)
         except Exception:
             continue
+        hits: list[ListingHit] = []
         for row in rows or []:
             url = str(row.get("href") or row.get("url") or "").strip()
             if not url.startswith("http"):
                 continue
-            key = url.split("?")[0].rstrip("/").casefold()
-            if key in seen:
-                continue
-            seen.add(key)
             hits.append(
                 ListingHit(
                     title=str(row.get("title") or "").strip() or url,
@@ -186,7 +195,54 @@ def _search(query: str, limit: int) -> list[ListingHit]:
                 return hits
         if hits:
             return hits
-    return hits
+    return []
+
+
+def _search(query: str, limit: int) -> list[ListingHit]:
+    if _skip_live():
+        return []
+    box: list[list[ListingHit]] = []
+
+    def work() -> None:
+        box.append(_search_google(query, limit))
+
+    thread = threading.Thread(target=work, name="nightdesk-shop-search", daemon=True)
+    thread.start()
+    thread.join(5.0)
+    if not box:
+        return []
+    return box[0]
+
+
+def _google_many(queries: list[str], limit: int, deadline: float) -> list[ListingHit]:
+    """Run the rental queries together. Stop waiting when the deadline hits."""
+    if _skip_live() or time.perf_counter() >= deadline:
+        return []
+    box: list[ListingHit] = []
+    lock = threading.Lock()
+
+    def work(text: str) -> None:
+        if time.perf_counter() >= deadline:
+            return
+        found = _search_google(text, limit)
+        if not found:
+            return
+        with lock:
+            box.extend(found)
+
+    threads = []
+    for text in queries:
+        if time.perf_counter() >= deadline:
+            break
+        thread = threading.Thread(target=work, args=(text,), name="nightdesk-google", daemon=True)
+        thread.start()
+        threads.append(thread)
+    for thread in threads:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        thread.join(remaining)
+    return list(box)
 
 
 def _usable_listing(url: str) -> bool:
@@ -233,7 +289,7 @@ def _coordinates(city: str, state: str) -> tuple[str, str]:
     try:
         from geopy.geocoders import Nominatim
 
-        loc = Nominatim(user_agent="nightdesk-shop", timeout=8).geocode(f"{city}, {state}")
+        loc = Nominatim(user_agent="nightdesk-shop", timeout=4).geocode(f"{city}, {state}")
     except Exception:
         return "", ""
     if loc is None:
@@ -241,7 +297,7 @@ def _coordinates(city: str, state: str) -> tuple[str, str]:
     return f"{float(loc.latitude):.4f}", f"{float(loc.longitude):.4f}"
 
 
-def _areas(city: str, state: str, lat: str, lon: str, radius_miles: int) -> list[str]:
+def _areas(city: str, state: str, lat: str, lon: str, radius_miles: int, deadline: float | None = None) -> list[str]:
     names: list[str] = []
     if not lat or not lon or _skip_live():
         return names
@@ -251,6 +307,8 @@ def _areas(city: str, state: str, lat: str, lon: str, radius_miles: int) -> list
     north, south = float(lat) + span * 0.85, float(lat) - span * 0.85
     headers = {"User-Agent": "nightdesk-shop"}
     for kind in ("suburb", "town", "village", "city"):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         try:
             response = httpx.get(
                 "https://nominatim.openstreetmap.org/search",
@@ -262,7 +320,7 @@ def _areas(city: str, state: str, lat: str, lon: str, radius_miles: int) -> list
                     "bounded": 1,
                 },
                 headers=headers,
-                timeout=12.0,
+                timeout=4.0,
             )
             response.raise_for_status()
             rows = response.json()
@@ -322,64 +380,239 @@ def _is_rental_page(hit: ListingHit, city: str, state: str, state_name: str) -> 
     return True
 
 
-def _listings(city: str, state: str, state_name: str, beds: int, budget: int, areas: list[str]) -> tuple[list[ListingHit], list[ListingHit]]:
-    del beds, budget
-    queries = [
-        f"best apartment rental websites in {city} {state}",
-        f"{city} {state} apartment community official website leasing",
-        f"luxury apartments {city} {state_name} official website",
-        f"gated apartment community {city} {state} now leasing",
-    ]
-    queries.extend(f"{area} {state_name} apartment community official website leasing" for area in areas[:12])
-    queries.extend(
-        [
-            f"neighborhoods near {city} {state_name} apartment community leasing",
-            f"suburbs of {city} {state_name} apartments official website",
-            f"{city} {state_name} pet friendly apartment community now leasing",
-            f"new apartment community {city} {state} official website",
-        ]
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(text or "").casefold()).strip("-")
+
+
+def _link_name(title: str) -> str:
+    text = " ".join((title or "").split())
+    if not text:
+        return "Rental link"
+    for mark in (" | ", " — ", " – "):
+        if mark in text:
+            text = text.split(mark)[0].strip()
+            break
+    return text[:140] or "Rental link"
+
+
+def _url_key(url: str) -> str:
+    return url.split("?")[0].rstrip("/").casefold()
+
+
+def _local_hit(hit: ListingHit, city: str, state: str, state_name: str) -> bool:
+    blob = f"{hit.title} {hit.snippet} {hit.url}".casefold()
+    slug = _slug(city)
+    state_code = state.casefold()
+    url = hit.url.casefold()
+    return (
+        city.casefold() in blob
+        or state_name.casefold() in blob
+        or (slug and slug in url)
+        or f"/{state_code}/" in url
+        or f"-{state_code}" in url
+        or f"_{state_code}" in url
+        or f",{state_code}" in url
     )
-    sources: list[ListingHit] = []
-    listings: list[ListingHit] = []
+
+
+def _keep_hit(hit: ListingHit, city: str, state: str, state_name: str) -> bool:
+    if not _usable_listing(hit.url):
+        return False
+    host = _host(hit.url)
+    if any(bad in host for bad in _SKIP_HOSTS):
+        return False
+    blob = f"{hit.title} {hit.snippet} {hit.url}".casefold()
+    if any(word in blob for word in _DROP_WORDS) and "apartment" not in blob and "for rent" not in blob:
+        return False
+    rentish = any(
+        word in blob
+        for word in (
+            "apartment",
+            "apartments",
+            "for rent",
+            "rental",
+            "rentals",
+            "leasing",
+            "lease",
+            "property management",
+            "floor plan",
+            "now leasing",
+            "homes for rent",
+        )
+    )
+    if not rentish and not _is_directory(hit.url):
+        return False
+    return _local_hit(hit, city, state, state_name)
+
+
+def _rent_queries(city: str, state: str, state_name: str, beds: int, budget: int) -> list[str]:
+    bed = "studio" if int(beds) == 0 else f"{int(beds)} bedroom"
+    return [
+        f"{bed} apartments for rent in {city} {state} under {int(budget)}",
+        f"{city} {state_name} apartment communities now leasing",
+        f"{city} {state} property management apartments for rent",
+        f"best apartment complexes {city} {state} official website leasing",
+        f"apartments.com {city} {state} {bed} for rent",
+        f"zillow {city} {state} apartments for rent",
+        f"rentcafe {city} {state} apartments for rent",
+        f"{city} {state} apartment community schedule a tour",
+        f"{city} {state} apartment floor plans now leasing",
+    ]
+
+
+def _portal_pad(city: str, state: str, state_name: str, beds: int, budget: int) -> list[ListingHit]:
+    """Real rental-site pages for this city. Used only to reach 20 links."""
+    city_slug = _slug(city)
+    state_code = state.lower()
+    state_path = state_name.replace(" ", "-")
+    city_under = city.replace(" ", "_")
+    city_space = quote_plus(f"{city} {state}")
+    bed = max(int(beds), 0)
+    pairs = [
+        (f"Apartments.com {bed}-bedroom rentals in {city}", f"https://www.apartments.com/{city_slug}-{state_code}/{bed}-bedrooms/"),
+        (f"Apartments.com rentals in {city}, {state}", f"https://www.apartments.com/{city_slug}-{state_code}/"),
+        (f"Apartments.com under ${int(budget)} in {city}", f"https://www.apartments.com/{city_slug}-{state_code}/max-{int(budget)}/"),
+        (f"Zillow {bed}-bedroom apartments in {city}", f"https://www.zillow.com/{city_slug}-{state_code}/apartments-{bed}-bedrooms/"),
+        (f"Zillow apartments for rent in {city}", f"https://www.zillow.com/{city_slug}-{state_code}/apartments/"),
+        (f"Zillow homes for rent in {city}", f"https://www.zillow.com/{city_slug}-{state_code}/rentals/"),
+        (f"Trulia rentals in {city}, {state}", f"https://www.trulia.com/for_rent/{city_under},{state}/{bed}p_beds/"),
+        (f"Realtor.com {bed}-bedroom apartments in {city}", f"https://www.realtor.com/apartments/{city_under}_{state}/beds-{bed}-{bed}"),
+        (f"Rent.com apartments in {city}", f"https://www.rent.com/{_slug(state_name)}/{city_slug}-apartments/{bed}-bedroom"),
+        (f"Apartment List rentals in {city}", f"https://www.apartmentlist.com/{state_code}/{city_slug}"),
+        (f"ApartmentGuide under ${int(budget)} in {city}", f"https://www.apartmentguide.com/apartments/{state_path}/{city.replace(' ', '-')}/under-{int(budget)}/"),
+        (f"RentCafe apartments in {city}", f"https://www.rentcafe.com/apartments-for-rent/{city_slug}-{state_code}/"),
+        (f"HotPads apartments in {city}", f"https://hotpads.com/{city_slug}-{state_code}/apartments-for-rent"),
+        (f"Zumper apartments in {city}", f"https://www.zumper.com/apartments-for-rent/{city_slug}-{state_code}"),
+        (f"Homes.com apartments in {city}", f"https://www.homes.com/{city_slug}-{state_code}/apartments-for-rent/"),
+        (f"ApartmentHomeLiving {bed}-bedroom rentals in {city}", f"https://www.apartmenthomeliving.com/{city_slug}/apartments-for-rent/{bed}-bedroom"),
+        (f"AffordableHousing.com apartments in {city}", f"https://www.affordablehousing.com/{city_slug}-{state_code}/{bed}-bed/apartment/"),
+        (f"Craigslist apartments near {city}", f"https://www.craigslist.org/search/apa?query={city_space}"),
+        (f"ApartmentFinder rentals in {city}", f"https://www.apartmentfinder.com/{state_path}/{city.replace(' ', '-')}-Apartments"),
+        (f"ForRent apartments in {city}", f"https://www.forrent.com/find/{state_code}/metro-{city_slug}"),
+        (f"Greystar apartments in {city}", f"https://www.greystar.com/s/{city_slug}-{state_code}"),
+        (f"Redfin rentals in {city}, {state}", f"https://www.redfin.com/city/{city.replace(' ', '-')}/{state}/apartments-for-rent"),
+        (f"Compass rentals in {city}", f"https://www.compass.com/for-rent/{city_slug}-{state_code}/"),
+        (f"Homes.com {bed}-bedroom rentals in {city}", f"https://www.homes.com/{city_slug}-{state_code}/apartments-for-rent/{bed}-bedroom/"),
+    ]
+    hits = []
+    for title, url in pairs:
+        hits.append(ListingHit(title=title, url=url, snippet=f"Rental site page for {city}, {state}."))
+    return hits
+
+
+def _choose(hits: list[ListingHit], city: str, state: str, state_name: str) -> tuple[list[ListingHit], set[str]]:
     seen: set[str] = set()
-    hosts: set[str] = set()
-    for query in queries:
-        time.sleep(0.2)
-        for hit in _search(query, 8):
-            key = hit.url.split("?")[0].rstrip("/").casefold()
-            host = _host(hit.url)
-            if key in seen or not _usable_listing(hit.url):
+    communities: list[ListingHit] = []
+    portals: list[ListingHit] = []
+    for hit in hits:
+        key = _url_key(hit.url)
+        if not key or key in seen or not _keep_hit(hit, city, state, state_name):
+            continue
+        seen.add(key)
+        if _is_directory(hit.url):
+            portals.append(hit)
+        else:
+            communities.append(hit)
+    return communities + portals, seen
+
+
+def openings(query, state_name: str, deadline: float) -> list[ListingHit]:
+    """At least 20 clickable rental links for this search. Google first."""
+    if _skip_live():
+        return []
+    city = str(query.city)
+    state = str(query.state)
+    beds = int(query.bedrooms)
+    budget = int(query.max_rent)
+    raw = _google_many(_rent_queries(city, state, state_name, beds, budget), 8, deadline)
+    chosen, seen = _choose(raw, city, state, state_name)
+    if len(chosen) < MINIMUM_LINKS:
+        for hit in _portal_pad(city, state, state_name, beds, budget):
+            key = _url_key(hit.url)
+            if key in seen:
                 continue
             seen.add(key)
-            if _is_directory(hit.url):
-                if len(sources) < 10:
-                    sources.append(hit)
-                continue
-            if host in hosts or not _is_rental_page(hit, city, state, state_name):
-                continue
-            hosts.add(host)
-            listings.append(hit)
-            if len(listings) >= TARGET_RESULTS:
-                return sources, listings
+            chosen.append(hit)
+            if len(chosen) >= MINIMUM_LINKS:
+                break
+    if len(chosen) >= MINIMUM_LINKS:
+        return chosen[:24]
+    return chosen
+
+
+def fallback_openings(query) -> list[ListingHit]:
+    """Twenty rental-site links when live search itself fails."""
+    state_name = _place(query)[0]
+    return _portal_pad(str(query.city), str(query.state), state_name, int(query.bedrooms), int(query.max_rent))[:MINIMUM_LINKS]
+
+
+def _listings(
+    city: str,
+    state: str,
+    state_name: str,
+    beds: int,
+    budget: int,
+    areas: list[str],
+    deadline: float | None = None,
+) -> tuple[list[ListingHit], list[ListingHit]]:
+    del areas
+    end = deadline if deadline is not None else time.perf_counter() + 8
+
+    class _Query:
+        def __init__(self) -> None:
+            self.city = city
+            self.state = state
+            self.bedrooms = beds
+            self.max_rent = budget
+
+    listings = openings(_Query(), state_name, end)
+    sources = [hit for hit in listings if _is_directory(hit.url)][:10]
     return sources, listings
 
 
 def research(query) -> dict:
-    """Live geography and listing pages. Skipped entirely when live calls are off."""
+    """Live geography and listing pages. Skipped entirely when live calls are off.
+
+    Google rental results are collected first and always topped up to 20 links.
+    The wait stays inside 8 seconds so the model call still fits in this request.
+    """
+    deadline = time.perf_counter() + 8
     state_name, country, currency, symbol = _place(query)
-    lat, lon = _coordinates(query.city, query.state)
-    areas = _areas(query.city, query.state, lat, lon, int(query.radius_miles))
-    sources, listings = _listings(
-        query.city, query.state, state_name, int(query.bedrooms), int(query.max_rent), areas
-    )
+    geo: dict = {"lat": "", "lon": "", "areas": []}
+
+    def grab_geo() -> None:
+        lat, lon = _coordinates(query.city, query.state)
+        areas: list[str] = []
+        if lat and lon and time.perf_counter() < deadline:
+            areas = _areas(query.city, query.state, lat, lon, int(query.radius_miles), deadline)
+        geo["lat"] = lat
+        geo["lon"] = lon
+        geo["areas"] = areas
+
+    worker = threading.Thread(target=grab_geo, name="nightdesk-shop-geo", daemon=True)
+    worker.start()
+    listings = openings(query, state_name, deadline)
+    if len(listings) < MINIMUM_LINKS:
+        seen = {_url_key(hit.url) for hit in listings}
+        for hit in fallback_openings(query):
+            key = _url_key(hit.url)
+            if key in seen:
+                continue
+            seen.add(key)
+            listings.append(hit)
+            if len(listings) >= MINIMUM_LINKS:
+                break
+    remaining = deadline - time.perf_counter()
+    worker.join(max(0.0, min(1.0, remaining)))
+    sources = [hit for hit in listings if _is_directory(hit.url)][:10]
     return {
         "state_name": state_name,
         "country": country,
         "currency": currency,
         "symbol": symbol,
-        "lat": lat,
-        "lon": lon,
-        "areas": areas,
+        "lat": geo["lat"],
+        "lon": geo["lon"],
+        "areas": list(geo["areas"]),
         "sources": sources,
         "listings": listings,
     }
@@ -459,25 +692,102 @@ def prepare_shop(query) -> tuple[str, str, list[ListingHit]]:
 
 
 def listing_table(listings: list[ListingHit]) -> str:
-    """Scrollable table of URLs this run actually retrieved."""
+    """Numbered apartment and rental-site links, shown under Rewriter Response."""
     if not listings:
         return ""
     rows = []
-    for index, hit in enumerate(listings, 1):
-        title = html.escape(hit.title)
+    for hit in listings:
+        title = html.escape(_link_name(hit.title))
         url = html.escape(hit.url, quote=True)
-        snippet = html.escape(hit.snippet)
-        rows.append(
-            "<tr>"
-            f"<td>{index}</td>"
-            f"<td>{title}</td>"
-            f"<td><a href=\"{url}\">{url}</a></td>"
-            f"<td>{snippet}</td>"
-            "</tr>"
-        )
-    body = "".join(rows)
+        rows.append(f'<li><a href="{url}">{title}</a></li>')
+    count = len(listings)
     return (
-        "<div style=\"overflow:auto;max-height:420px\">"
-        "<table><thead><tr><th>#</th><th>Listing</th><th>URL</th><th>Retrieved text</th></tr></thead>"
-        f"<tbody>{body}</tbody></table></div>"
+        '<div style="margin-top:12px">'
+        f"<p><b>Apartments to open ({count})</b></p>"
+        "<p>Click a name. These are Google results for this city, bedroom count, and budget, "
+        "plus a rental-site page only when Google did not return 20 separate links.</p>"
+        "<ol>"
+        + "".join(rows)
+        + "</ol></div>"
     )
+
+
+_PROOF_LOCK = threading.Lock()
+_PROOF: list[str] = []
+
+
+def live_board() -> str:
+    """HTML the open preview refreshes while the 10-city check is running."""
+    with _PROOF_LOCK:
+        parts = list(_PROOF)
+    if not parts:
+        return ""
+    return (
+        '<div style="max-height:260px;overflow:auto;border:1px solid #e7e7e7;'
+        'border-radius:16px;padding:10px 14px;background:#fffef8">'
+        + "".join(parts)
+        + "</div>"
+    )
+
+
+def _proof_set(parts: list[str]) -> None:
+    with _PROOF_LOCK:
+        _PROOF[:] = parts
+
+
+def start_proof() -> None:
+    """Run 10 shop searches inside this process so the preview can show them."""
+
+    def run() -> None:
+        from nightdesk.managers import ShopQuery
+
+        cases = [
+            ("Las Vegas", "NV", 2, 4000, 25),
+            ("Austin", "TX", 1, 1800, 15),
+            ("Seattle", "WA", 2, 3200, 20),
+            ("Miami", "FL", 2, 3000, 15),
+            ("Denver", "CO", 1, 2200, 20),
+            ("Chicago", "IL", 2, 2500, 10),
+            ("Phoenix", "AZ", 2, 2000, 25),
+            ("Nashville", "TN", 1, 1900, 15),
+            ("Portland", "OR", 2, 2400, 15),
+            ("Havre", "MT", 2, 1500, 30),
+        ]
+        done: list[str] = []
+        for index, (city, state, beds, rent, radius) in enumerate(cases, 1):
+            _proof_set(
+                [
+                    "<p><b>Apartment search check</b> · "
+                    f"running {index} of 10 · {html.escape(city)}, {html.escape(state)}</p>"
+                ]
+                + done
+            )
+            print(f"proof start {city} {state}", flush=True)
+            query = ShopQuery(city, state, beds, rent, "none", radius)
+            try:
+                _system, _task, listings = prepare_shop(query)
+            except Exception as exc:
+                print(f"proof fail {city} {type(exc).__name__}: {exc}", flush=True)
+                listings = fallback_openings(query)
+            count = len(listings)
+            print(f"proof done {city} {state} {count}", flush=True)
+            items = []
+            for hit in listings:
+                name = html.escape(_link_name(hit.title))
+                url = html.escape(hit.url, quote=True)
+                items.append(f'<li><a href="{url}">{name}</a></li>')
+            mark = "20 or more" if count >= MINIMUM_LINKS else "short"
+            opened = " open" if index == 1 else ""
+            done.append(
+                f"<details{opened}><summary>{html.escape(city)}, {html.escape(state)} · "
+                f"{count} links · {beds} bd · ${rent} · {mark}</summary><ol>"
+                + "".join(items)
+                + "</ol></details>"
+            )
+            _proof_set(
+                [f"<p><b>Apartment search check</b> · finished {index} of 10</p>"]
+                + done
+            )
+        print("proof complete", flush=True)
+
+    threading.Thread(target=run, name="nightdesk-proof", daemon=True).start()

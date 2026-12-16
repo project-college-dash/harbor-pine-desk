@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+import time
 import uuid
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
@@ -354,13 +356,50 @@ PIN_JS = """
   const scroller = () => {
     const root = document.querySelector("#harbor-chat");
     if (!root) return null;
-    const nodes = [root, ...root.querySelectorAll("div")];
-    return nodes.reverse().find((node) => node.scrollHeight > node.clientHeight + 8) || root;
+    let best = root.querySelector(".message-wrap") || root;
+    let bestGap = best.scrollHeight - best.clientHeight;
+    for (const node of root.querySelectorAll(".message-wrap, .bubble-wrap")) {
+      const gap = node.scrollHeight - node.clientHeight;
+      if (gap > bestGap) {
+        best = node;
+        bestGap = gap;
+      }
+    }
+    return best;
   };
-  const pin = () => {
+  let lastCount = -1;
+  let generation = 0;
+  let pinning = false;
+  const messages = () => {
+    const root = document.querySelector("#harbor-chat");
+    if (!root) return [];
+    return Array.from(root.querySelectorAll(".message"));
+  };
+  const revealStart = (node) => {
     const box = scroller();
-    if (!box) return;
-    box.scrollTop = box.scrollHeight;
+    if (!box || !node) return;
+    pinning = true;
+    const top = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const next = Math.max(0, top - 8);
+    if (Math.abs(box.scrollTop - next) > 1) box.scrollTop = next;
+    setTimeout(() => { pinning = false; }, 90);
+  };
+  const alignNewest = () => {
+    const count = messages().length;
+    if (count <= lastCount) {
+      lastCount = count;
+      return;
+    }
+    lastCount = count;
+    const token = ++generation;
+    const run = () => {
+      if (token !== generation) return;
+      const again = messages();
+      if (again.length < count) return;
+      revealStart(again[again.length - 1]);
+    };
+    run();
+    [40, 120, 280, 600, 1100].forEach((ms) => setTimeout(run, ms));
   };
   const paintCity = () => {
     const line = document.querySelector("#who-line");
@@ -371,24 +410,17 @@ PIN_JS = """
       target.textContent = data.city;
     }).catch(() => {});
   };
-  let seen = -1;
-  const watch = new MutationObserver(() => {
-    const root = document.querySelector("#harbor-chat");
-    const count = root ? root.querySelectorAll(".message").length : 0;
-    if (count === seen) return;
-    seen = count;
-    pin();
-    setTimeout(pin, 60);
-  });
+  const watch = new MutationObserver(alignNewest);
   const start = () => {
     fit();
     paintCity();
     const root = document.querySelector("#harbor-chat");
-    if (root) watch.observe(root, { childList: true, subtree: true });
+    if (root) watch.observe(root, { childList: true, subtree: true, characterData: true });
     else watch.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", fit);
     if (window.visualViewport) window.visualViewport.addEventListener("resize", fit);
     setInterval(fit, 1000);
+    alignNewest();
   };
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start);
@@ -656,6 +688,129 @@ def _remember(history, state, trail):
     return state, trail
 
 
+# The 2-second timer used to send back the transcript it had captured when
+# the tick started. A shop reply takes longer than that, so Gradio painted
+# the old transcript on top of the model answer. The timer now skips the
+# chat and the phase unless it is delivering a new city note onto the
+# transcript this process already published.
+_chat_lock = threading.Lock()
+_busy_sessions: set[str] = set()
+_retired_until: dict[str, float] = {}
+_published: dict[str, dict] = {}
+
+
+def begin_turn(session_id: str) -> None:
+    sid = str(session_id or "")
+    if not sid:
+        return
+    with _chat_lock:
+        _busy_sessions.add(sid)
+
+
+def release_turn(session_id: str) -> None:
+    sid = str(session_id or "")
+    with _chat_lock:
+        _busy_sessions.discard(sid)
+
+
+def retire_session(session_id: str) -> None:
+    """A cleared chat must not accept a late timer write of the old transcript."""
+    sid = str(session_id or "")
+    if not sid:
+        return
+    with _chat_lock:
+        _busy_sessions.discard(sid)
+        _published.pop(sid, None)
+        _retired_until[sid] = time.monotonic() + 30.0
+
+
+def _turn_blocked(session_id: str) -> bool:
+    sid = str(session_id or "")
+    with _chat_lock:
+        if sid in _busy_sessions:
+            return True
+        return time.monotonic() < _retired_until.get(sid, 0.0)
+
+
+def publish_turn(history, state) -> None:
+    sid = str((state or {}).get("session_id") or "")
+    if not sid:
+        return
+    copied = dict(state or {})
+    copied["shortlist"] = list((state or {}).get("shortlist") or [])
+    with _chat_lock:
+        _published[sid] = {
+            "history": [dict(item) for item in (history or []) if isinstance(item, dict)],
+            "state": copied,
+        }
+
+
+def _prefer_published(session_id: str, history: list) -> list:
+    sid = str(session_id or "")
+    with _chat_lock:
+        row = _published.get(sid)
+        if not row:
+            return history
+        saved = [dict(item) for item in row["history"]]
+    if len(saved) > len(history):
+        return saved
+    return history
+
+
+def _append_published_brief(session_id: str, history, state, brief: str):
+    """Attach a city note to the published transcript. None if a turn owns the chat."""
+    sid = str(session_id or "")
+    with _chat_lock:
+        if sid in _busy_sessions or time.monotonic() < _retired_until.get(sid, 0.0):
+            return None
+        row = _published.get(sid)
+        if row:
+            hist = [dict(item) for item in row["history"]]
+            saved_state = dict(row["state"])
+        else:
+            hist = [dict(item) for item in (history or []) if isinstance(item, dict)]
+            saved_state = dict(state or {})
+            saved_state["shortlist"] = list((state or {}).get("shortlist") or [])
+        hist.append({"role": "assistant", "content": brief})
+        _published[sid] = {
+            "history": [dict(item) for item in hist],
+            "state": saved_state,
+        }
+        return hist
+
+
+def poll_view(history, state):
+    """What the timer may write. None means leave that output alone.
+
+    The phase is never written from here. A stale tick used to roll a finished
+    search back to the radius question and delete the model bubble.
+    """
+    state = dict(state or {})
+    sid = str(state.get("session_id") or "")
+    if not sid or _turn_blocked(sid):
+        return None, None, None
+    from nightdesk.city_explore import keep_brief, take_ready
+    from nightdesk.visits import FALLBACK_CITY, display_city_for
+
+    brief = take_ready(sid)
+    if _turn_blocked(sid):
+        if brief:
+            keep_brief(sid)
+        return None, None, None
+    found = display_city_for(sid)
+    view = dict(state)
+    if found and found != FALLBACK_CITY:
+        view["visitor_city"] = found
+    who_line = _who(view)
+    if not brief:
+        return None, None, who_line
+    updated = _append_published_brief(sid, history, state, brief)
+    if updated is None:
+        keep_brief(sid)
+        return None, None, None
+    return updated, None, who_line
+
+
 def build_page(agent=None):
     del agent
 
@@ -663,29 +818,51 @@ def build_page(agent=None):
         message = " ".join((message or "").split())
         history = list(history or [])
         state = _ensure_session(state)
-        _note_visit(state, request)
-        _arm(state, request)
-        history = _take_brief(history, state)
-        trail = list(trail or [])
-        if message.lower() in {"start over", "startover", "reset", "exit"}:
-            return cleared(state)
-        if message.lower() == "back":
-            history, state, who_line, trail = step_back(history, state, trail)
-            return history, state, who_line, "", trail, _session_html(state)
-        if not message:
+        sid = str(state.get("session_id") or "")
+        begin_turn(sid)
+        try:
+            history = _prefer_published(sid, history)
+            _note_visit(state, request)
+            _arm(state, request)
+            history = _take_brief(history, state)
+            trail = list(trail or [])
+            if message.lower() in {"start over", "startover", "reset", "exit"}:
+                opened, blank, who_line, box, new_trail, html = cleared(state)
+                retire_session(sid)
+                publish_turn(opened, blank)
+                return opened, blank, who_line, box, new_trail, html
+            if message.lower() == "back":
+                history, state, who_line, trail = step_back(history, state, trail)
+                publish_turn(history, state)
+                return history, state, who_line, "", trail, _session_html(state)
+            if not message:
+                publish_turn(history, state)
+                return history, state, _who(state), "", trail, _session_html(state)
+            history.append({"role": "user", "content": message})
+            try:
+                answer, state, _steps = turn(message, state, history)
+            except Exception as exc:
+                print(f"turn -> {type(exc).__name__}")
+                answer = (
+                    "The desk hit a problem before it could show the reply. "
+                    "Nothing was invented. Send the last answer again."
+                )
+            if state.pop("reset_chat", None):
+                opened, blank, who_line, box, new_trail, html = cleared(state)
+                retire_session(sid)
+                publish_turn(opened, blank)
+                return opened, blank, who_line, box, new_trail, html
+            if state.pop("hide_user_text", None) and history and _role(history[-1]) == "user":
+                history[-1]["content"] = "password"
+            history.append({"role": "assistant", "content": answer})
+            if state.pop("trim_chat", None):
+                history = [{"role": "assistant", "content": answer}]
+                trail = []
+            state, trail = _remember(history, state, trail)
+            publish_turn(history, state)
             return history, state, _who(state), "", trail, _session_html(state)
-        history.append({"role": "user", "content": message})
-        answer, state, _steps = turn(message, state, history)
-        if state.pop("reset_chat", None):
-            return cleared(state)
-        if state.pop("hide_user_text", None):
-            history[-1]["content"] = "password"
-        history.append({"role": "assistant", "content": answer})
-        if state.pop("trim_chat", None):
-            history = [{"role": "assistant", "content": answer}]
-            trail = []
-        state, trail = _remember(history, state, trail)
-        return history, state, _who(state), "", trail, _session_html(state)
+        finally:
+            release_turn(sid)
 
     def reset(state):
         return cleared(state)
@@ -697,14 +874,12 @@ def build_page(agent=None):
         return state, _session_html(state), _who(state)
 
     def poll(history, state):
-        history = list(history or [])
-        state = dict(state or fresh_state())
-        if not state.get("session_id"):
-            return history, state, _who(state)
-        state = _ensure_session(state)
-        _arm(state, None)
-        history = _take_brief(history, state)
-        return history, state, _who(state)
+        chat, gate, who_line = poll_view(history, state)
+        return (
+            gr.skip() if chat is None else chat,
+            gr.skip() if gate is None else gate,
+            gr.skip() if who_line is None else who_line,
+        )
 
     def back_two(history, state, trail):
         history = list(history or [])
@@ -745,6 +920,7 @@ def build_page(agent=None):
             sanitize_html=True,
             layout="bubble",
             scale=1,
+            autoscroll=False,
         )
         with gr.Row(elem_id="dock"):
             back = gr.Button("←", elem_id="back-btn", scale=0, min_width=44)

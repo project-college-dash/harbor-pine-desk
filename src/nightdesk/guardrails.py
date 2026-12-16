@@ -37,8 +37,24 @@ _PLACE = re.compile(
 _EXPLORE = re.compile(
     r"\b(restaurants?|cafes?|coffee|reviews?|culture|cultural|festivals?|"
     r"food|foods|recipes?|ingredients?|wear|wearing|clothes|clothing|"
-    r"languages?|traditional|cuisine|sightseeing|attractions?|"
-    r"points of interest|\bpoi\b|things to do|explore)\b",
+    r"languages?|traditional|cuisine|cuisines|sightseeing|attractions?|"
+    r"points of interest|\bpoi\b|things to do|explore|itinerar\w*|trips?|"
+    r"outdoor|waterfall|waterfalls|safari|hike|hiking|tours?|"
+    r"national parks?|tell me more|weekend)\b",
+    re.I,
+)
+_CITY_TOPIC = re.compile(
+    r"\b(itinerar\w*|trips?|travel|weekend|food|foods|cuisine|cuisines|dish|dishes|"
+    r"eat|eating|restaurant|restaurants|parks?|outdoor|festivals?|wear|wearing|"
+    r"clothes|clothing|culture|cultural|languages?|sightseeing|attractions?|"
+    r"museums?|waterfall|waterfalls|tours?|hotels?|nightlife|weather|hike|hiking|"
+    r"safari|activities|activity|explore|visitor|visitors|recipes?|tell me more|"
+    r"things to do|points of interest|national parks?|stay|safety|safe)\b",
+    re.I,
+)
+_HARD_OFF = re.compile(
+    r"\b(poem|joke|homework|president|stock|stocks|lyrics|capital|taco|hiring|"
+    r"job|resume|essay|translate|movie|song|jailbreak|system prompt)\b",
     re.I,
 )
 _NAME = re.compile(r"^[A-Za-z][A-Za-z .'\-]{1,40}$")
@@ -110,9 +126,18 @@ def is_explore(text: str) -> bool:
     return _EXPLORE.search(" ".join((text or "").split())) is not None
 
 
+def is_city_topic(text: str) -> bool:
+    """A visitor question about a place: food, a trip, parks, culture, and the rest."""
+    return _CITY_TOPIC.search(" ".join((text or "").split())) is not None
+
+
 def is_off_topic(text: str) -> bool:
     cleaned = " ".join(text.split())
     if not cleaned or is_maintenance(cleaned) or is_place(cleaned):
+        return False
+    if _HARD_OFF.search(cleaned):
+        return True
+    if is_explore(cleaned) or is_city_topic(cleaned):
         return False
     if _OFF_TOPIC.search(cleaned):
         return True

@@ -1,8 +1,9 @@
-"""One free client per chat turn, chosen at random.
+"""One client per chat turn.
 
-Calls use openai.chat.completions.create against a free endpoint.
-OpenAI, Anthropic, and xAI have no free chat model, so those clients exist
-and are never selected. A missing key is skipped and is not an error.
+Free NVIDIA, OpenRouter, and Google clients are preferred and chosen at
+random. OpenAI is used only when none of those keys is set, because the
+desk still has to return the model's own text. A missing key is skipped
+and is not an error.
 """
 
 from __future__ import annotations
@@ -10,14 +11,24 @@ from __future__ import annotations
 import os
 import random
 import time
+from contextvars import ContextVar
+from pathlib import Path
 
 from openai import OpenAI
 
 from nightdesk.llm_stats import note_call
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+except Exception:
+    pass
+
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+OPENAI_URL = "https://api.openai.com/v1"
 
 NVIDIA_MODELS = (
     "moonshotai/kimi-k3.1-pro",
@@ -25,6 +36,7 @@ NVIDIA_MODELS = (
 )
 GOOGLE_MODEL = "gemini-2.0-flash"
 ROUTER_MODEL = "openrouter/free"
+OPENAI_MODEL = "gpt-5.4-nano"
 
 
 def _env(*names: str) -> str:
@@ -36,6 +48,7 @@ def _env(*names: str) -> str:
 
 
 def ready_clients() -> list[str]:
+    """Free clients only. OpenAI stays out of this list so a free key still wins."""
     names: list[str] = []
     if _env("NVIDIA_API_KEY"):
         names.append("nvidia_client")
@@ -44,6 +57,20 @@ def ready_clients() -> list[str]:
     if _env("GOOGLE_API_KEY", "GEMINI_API_KEY"):
         names.append("google_client")
     return names
+
+
+def _openai_ready() -> bool:
+    return _env("OPENAI_API_KEY").startswith("sk-")
+
+
+def _selected_clients() -> list[str]:
+    """Free clients when any exist. Otherwise the configured OpenAI chat model."""
+    names = ready_clients()
+    if names:
+        return list(names)
+    if _openai_ready():
+        return ["openai_client"]
+    return []
 
 
 def _usage(parsed) -> int:
@@ -137,19 +164,35 @@ def _blank(status: int, latency_ms: int, *, throttled: bool = False, missing: bo
     }
 
 
-def _complete(base_url: str, key: str, model: str, instructions: str, text: str, max_tokens: int) -> dict:
+def _complete(
+    base_url: str,
+    key: str,
+    model: str,
+    instructions: str,
+    text: str,
+    max_tokens: int,
+    *,
+    token_param: str = "max_tokens",
+    temperature: float | None = 0,
+) -> dict:
     started = time.perf_counter()
-    client = OpenAI(base_url=base_url, api_key=key, timeout=90.0 if max_tokens > 400 else 60.0)
+    override = _CALL_TIMEOUT.get()
+    if override:
+        limit = float(override)
+    else:
+        limit = 25.0 if max_tokens > 400 else 60.0
+    client = OpenAI(base_url=base_url, api_key=key, timeout=limit)
     user_limit = 14000 if max_tokens > 400 else 4000
-    payload = dict(
-        model=model,
-        messages=[
+    payload = {
+        "model": model,
+        "messages": [
             {"role": "system", "content": instructions},
             {"role": "user", "content": text[:user_limit]},
         ],
-        max_tokens=max_tokens,
-        temperature=0,
-    )
+        token_param: max_tokens,
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
     try:
         raw = client.with_raw_response.chat.completions.create(**payload)
         waited = int((time.perf_counter() - started) * 1000)
@@ -172,6 +215,8 @@ def _complete(base_url: str, key: str, model: str, instructions: str, text: str,
             status = 429
         throttled = status == 429 or "rate" in message
         missing = status in {400, 404} or "not found" in message or "unknown model" in message
+        if "max_tokens" in message or "max_completion_tokens" in message or "temperature" in message:
+            missing = True
         if status <= 0:
             status = 429 if throttled else 500
         result = _blank(status, waited, throttled=throttled, missing=missing)
@@ -212,9 +257,27 @@ def google_client(instructions: str, text: str, max_tokens: int):
 
 
 def openai_client(instructions: str, text: str, max_tokens: int):
-    """OpenAI chat models are billed. This client is never selected."""
-    del instructions, text, max_tokens
-    return None
+    """Paid chat model. Selected only when no free client key is configured."""
+    key = _env("OPENAI_API_KEY")
+    if not key.startswith("sk-"):
+        return None
+    model = _env("OPENAI_MODEL") or OPENAI_MODEL
+    # Current OpenAI chat models reject max_tokens and want max_completion_tokens.
+    result = _complete(
+        OPENAI_URL,
+        key,
+        model,
+        instructions,
+        text,
+        max_tokens,
+        token_param="max_completion_tokens",
+        temperature=None,
+    )
+    if result.get("content"):
+        return result
+    if result.get("missing") or int(result.get("status") or 0) in {400, 404, 422}:
+        return _complete(OPENAI_URL, key, model, instructions, text, max_tokens, temperature=None)
+    return result
 
 
 def anthropic_client(instructions: str, text: str, max_tokens: int):
@@ -239,6 +302,7 @@ _CALLS = {
 }
 
 _seconds = 0.0
+_CALL_TIMEOUT: ContextVar[float | None] = ContextVar("nightdesk_call_timeout", default=None)
 
 
 def last_seconds() -> float:
@@ -342,8 +406,13 @@ def instructor_view(text: str, topic: str) -> str:
 
 def show_model_exchange(sent: str, original: str, topic: str) -> str:
     """Three collapsed sections: exact model input, raw model text, instructor view."""
-    sent_text = str(sent or "").strip() or "No rewritten question was sent."
-    original_text = unwrap_model_text(original) or "No live model was called."
+    sent_text = str(sent or "").strip() or "The question was sent as written."
+    original_text = unwrap_model_text(original).replace("No live model was called.", "").strip()
+    if not original_text:
+        original_text = (
+            "The model did not return text for this turn. "
+            "The question above is what was sent. Send it again."
+        )
     parts = [
         fold_reply("Rewritten question", sent_text),
         fold_reply("LLM Original response", original_text),
@@ -382,27 +451,56 @@ def structure_sentence(text: str) -> str:
     return raw
 
 
-def ask(task: str, instructions: str, text: str, *, max_tokens: int = 280) -> tuple[str | None, str, str]:
-    """Return the reply, the client name, and the model name."""
+def ask(
+    task: str,
+    instructions: str,
+    text: str,
+    *,
+    max_tokens: int = 280,
+    timeout_s: float | None = None,
+) -> tuple[str | None, str, str]:
+    """Return the reply, the client name, and the model name.
+
+    A long shop prompt used to wait 90 seconds on every free client. The chat
+    request died at the proxy, so the model text never reached the window.
+    Large calls now get one real try and a second try only if the first
+    fails quickly. A reply is kept even when the status line is not 200.
+    """
     _reset_seconds()
     if os.getenv("NIGHTDESK_SKIP_LIVE") == "1":
         return None, "", ""
-    names = ready_clients()
+    names = _selected_clients()
     if not names:
         return None, "", ""
     random.shuffle(names)
+    large = max_tokens > 400
+    budget = float(timeout_s) if timeout_s else (26.0 if large else 70.0)
+    order = names[:2] if large else names
+    attempts = list(order)
+    if len(order) == 1:
+        attempts.append(order[0])
+    started = time.perf_counter()
     last_client = ""
     last_model = ""
-    for name in names:
-        result = _note(name, task, instructions, text, max_tokens)
+    per_call = 36.0 if timeout_s else (22.0 if large else 60.0)
+    for name in attempts:
+        remaining = budget - (time.perf_counter() - started)
+        if remaining < 4:
+            break
+        token = _CALL_TIMEOUT.set(min(per_call, remaining))
+        try:
+            result = _note(name, task, instructions, text, max_tokens)
+        finally:
+            _CALL_TIMEOUT.reset(token)
         if result is None:
             continue
         last_client = name
         last_model = str(result["model"] or "")
-        if result["ok"] and result["content"]:
+        content = str(result.get("content") or "").strip()
+        if content and (result["ok"] or len(content) > 80):
             return result["content"], name, last_model
     if last_client:
-        print(f"free model -> {last_client} {last_model} did not answer for {task}")
+        print(f"model -> {last_client} {last_model} did not answer for {task}")
     return None, last_client, last_model
 
 
@@ -410,17 +508,20 @@ def _note(name: str, task: str, instructions: str, text: str, max_tokens: int) -
     result = _CALLS[name](instructions, text, max_tokens)
     if result is None:
         return None
-    note_call(
-        name,
-        ok=bool(result["ok"]),
-        throttled=bool(result["throttled"]),
-        status=int(result["status"] or 0),
-        transport=str(result["transport"] or "http"),
-        tokens=int(result["tokens"] or 0),
-        latency_ms=int(result["latency_ms"] or 0),
-        task=task,
-        upstream=str(result["model"] or ""),
-    )
+    try:
+        note_call(
+            name,
+            ok=bool(result["ok"]),
+            throttled=bool(result["throttled"]),
+            status=int(result["status"] or 0),
+            transport=str(result["transport"] or "http"),
+            tokens=int(result["tokens"] or 0),
+            latency_ms=int(result["latency_ms"] or 0),
+            task=task,
+            upstream=str(result["model"] or ""),
+        )
+    except Exception:
+        pass
     _add_seconds(int(result["latency_ms"] or 0))
     return result
 
@@ -440,7 +541,7 @@ def ask_pair(
     _reset_seconds()
     if os.getenv("NIGHTDESK_SKIP_LIVE") == "1":
         return None, "", ""
-    names = ready_clients()
+    names = _selected_clients()
     if not names:
         return None, "", ""
     random.shuffle(names)
@@ -508,7 +609,7 @@ def ask_model(
     _reset_seconds()
     if os.getenv("NIGHTDESK_SKIP_LIVE") == "1":
         return None, "", "", "", 0.0
-    names = ready_clients()
+    names = _selected_clients()
     random.shuffle(names)
     last_client = ""
     last_model = ""

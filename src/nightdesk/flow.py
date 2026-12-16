@@ -545,15 +545,15 @@ def _admin(text: str, state: dict, steps: list[str]):
 
 
 def _maybe_explore(text: str, state: dict, steps: list[str]):
-    """Lock restaurant, culture, and place questions to the session city.
+    """Answer a question about the one city locked to this chat.
 
-    Apartment search is untouched. With no session city, the old place lookup stays.
+    Apartment search is untouched. A short place answer such as "Havre, MT"
+    is still the shop city, not a visitor question. With no session city,
+    the old nearby-places lookup stays.
     """
     if is_maintenance(text):
         return None
-    if not is_explore(text) and not is_place(text):
-        return None
-    from nightdesk.city_explore import explore_reply, focus, other_city
+    from nightdesk.city_explore import different_city, explore_reply, focus, wants_city_answer
 
     picked = focus(str(state.get("session_id") or ""))
     if not picked:
@@ -563,7 +563,9 @@ def _maybe_explore(text: str, state: dict, steps: list[str]):
             return None
         picked = (city, country)
     city, country = picked
-    other = other_city(text, city)
+    if not wants_city_answer(text, city, country):
+        return None
+    other = different_city(text, city, country)
     if other:
         steps.append("Blocked a different explore city.")
         return _finish(
@@ -572,6 +574,8 @@ def _maybe_explore(text: str, state: dict, steps: list[str]):
             steps,
             text,
         )
+    state["explore_city"] = city
+    state["explore_country"] = country
     steps.append(f"Answered about {city}, {country} only.")
     body, meta = explore_reply(text, str(state.get("session_id") or ""), city, country)
     if meta.get("client"):
@@ -1160,23 +1164,81 @@ def _shop_radius(text: str, state: dict, steps: list[str]):
 def _shop_sentence(state: dict, steps: list[str], query: ShopQuery, rows: list[dict]) -> str:
     if os.getenv("NIGHTDESK_SKIP_LIVE") == "1":
         return ""
-    from nightdesk.shop_search import listing_table, prepare_shop
+    from nightdesk.shop_search import listing_table, prepare_shop, shop_system
 
     del rows
-    system, task, listings = prepare_shop(query)
-    reply, client, model = ask(
-        "shop",
-        system,
-        task,
-        max_tokens=2200,
-    )
+    listings = []
+    try:
+        system, task, listings = prepare_shop(query)
+    except Exception:
+        print("shop research -> failed")
+        from nightdesk.shop_search import fallback_openings
+
+        listings = fallback_openings(query)
+        system = (
+            shop_system()
+            + " Do not refuse. Do not say that no apartments exist. "
+            "Use null for any field you cannot verify."
+        )
+        task = (
+            f"Find currently advertised long-term rentals in {query.city}, {query.state}. "
+            f"Bedrooms: {int(query.bedrooms)}. Maximum monthly rent: {int(query.max_rent)}. "
+            f"Must-have: {query.must or 'none'}. Radius: {int(query.radius_miles)} miles. "
+            "Listing pages were not retrieved for this run. Do not invent properties, prices, "
+            "addresses, or URLs. Name the requirements to keep and the portals to check next. "
+            "Do not say that no apartments exist."
+        )
+    reply = ""
+    client = ""
+    model = ""
+    try:
+        reply, client, model = ask("shop", system, task, max_tokens=2200)
+    except Exception:
+        print("shop model -> failed")
+        reply, client, model = "", "", ""
     _remember_model(state, steps, client, model, ask)
     sentence = unwrap_model_text(reply or "")
-    parts = [show_model_exchange(task, sentence, "Apartment search")]
-    table = listing_table(listings)
+    if not sentence.strip():
+        sentence = (
+            f"The apartment search for {query.city}, {query.state} finished without model text. "
+            f"The request stayed at {int(query.bedrooms)} bedrooms, ${int(query.max_rent)} a month, "
+            f"must-have {query.must or 'none'}, within {int(query.radius_miles)} miles. "
+            "No listing was invented. Use the portal links in this reply and send the radius again to retry."
+        )
+    shown_task = str(task or "")[:14000]
+    shown_reply = sentence if len(sentence) <= 12000 else sentence[:12000].rstrip() + "\n[truncated]"
+    try:
+        exchange = show_model_exchange(shown_task, shown_reply, "Apartment search")
+    except Exception:
+        exchange = (
+            "Rewritten question\n"
+            + shown_task
+            + "\nLLM Original response\n"
+            + shown_reply
+        )
+    parts = [exchange]
+    if len(listings) < 20:
+        try:
+            from nightdesk.shop_search import fallback_openings
+
+            seen = {str(hit.url).split("?")[0].rstrip("/").casefold() for hit in listings}
+            for hit in fallback_openings(query):
+                key = str(hit.url).split("?")[0].rstrip("/").casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
+                listings.append(hit)
+                if len(listings) >= 20:
+                    break
+        except Exception:
+            listings = list(listings)
+    try:
+        table = listing_table(listings)
+    except Exception:
+        table = ""
     if table:
         parts.append(table)
-    return "\n".join(parts)
+    return "\n".join(part for part in parts if part)
 
 
 def _run_search(state: dict, steps: list[str], text: str):
